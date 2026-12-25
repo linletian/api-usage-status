@@ -27,7 +27,7 @@
 | DeepSeek | 充值金额、赠送金额、总余额、货币单位；峰/谷时段提示（北京时间 09:00–12:00 与 14:00–18:00，**仅工作日**；周末两天全 off-peak） | `api.deepseek.com/user/balance` |
 | GitHub Copilot | 月度 `premium_interactions` 剩余百分比（Free / Pro / Pro+ / Business / Enterprise 全覆盖） | `api.github.com/copilot_internal/user` |
 | OpenCode Go | 5h / 每周 / 每月窗口的用量百分比（服务端记账，仅套餐内用量，多设备口径一致） | `opencode.ai/zen/go/v1/usage`（Zen API Key） |
-| Kimi | 5 小时滚动限流窗口 + 每周订阅配额的用量百分比（会员套餐） | `api.kimi.com/coding/v1/usages` |
+| Kimi | 5 小时滚动限流窗口 + 月度共享额度用量百分比（Kimi 会员；无周限额） | `api.kimi.com/coding/v1/usages` |
 
 > **说明**：上表中的 DeepSeek 峰/谷时段提示**固定锚定在「北京时间（UTC+8）」**，
 > 反映 2026 年 9 月 DeepSeek 官方公告中的计费策略（`policyVersion "2026-09"`）：
@@ -59,7 +59,7 @@
   - 可随时在 https://github.com/settings/tokens 撤销
 
 - **OpenCode Go** — 粘贴 Zen API Key（在 https://opencode.ai → 你的 workspace → API keys 创建）。供应商调用官方用量接口（`GET https://opencode.ai/zen/go/v1/usage`），服务端记账且仅统计套餐内用量，多设备数据口径一致。数据层详见 `docs/provider-interfaces/opencode_go.md`；为「See details」深链提供 workspace ID 的离线恢复机制详见 `docs/provider-interfaces/opencode_workspace_resolver.md`。
-- **Kimi** — 粘贴在 Kimi Code Console（https://www.kimi.com/code/console → **Create API Key**）创建的 API Key。需要已开通 Kimi 会员的 Kimi Code 权益，该 Key 与会员套餐共享同一配额。端点与数据契约详见 `docs/provider-interfaces/kimi.md`。
+- **Kimi** — 粘贴在 Kimi Code Console（https://www.kimi.com/code/console → **Create API Key**）创建的 API Key。需要已开通 Kimi 会员的 Kimi Code 权益。Kimi Code 无周限额：用量受 5 小时滚动窗口与会员月度共享额度池（`usages.limit_month_total`）共同约束。端点与数据契约详见 `docs/provider-interfaces/kimi.md`。
 
 ## 系统要求
 
@@ -114,7 +114,7 @@ open APIUsageStatus.xcodeproj
 
 1. 点击菜单栏图标 → **Settings**
 2. 点击 **+**（首次使用点击 **Add Your First Instance**）添加实例
-3. 选择供应商 —— MiniMax 可选择要跟踪的模型及窗口（5h / 每周）；其他供应商自动配置默认指标
+3. 选择供应商 —— MiniMax 可选择要跟踪的模型及窗口（5h / 每周）；OpenCode 与 Kimi 可选择窗口（OpenCode 为 5h / 每周 / 每月，Kimi 为 5h / 每月共享额度）；其余供应商自动配置默认指标
 4. 输入显示名和 2-3 个字符的简称（用于菜单栏），粘贴 API Key（保存在 Keychain 中）
 5. 配置告警阈值
 6. 菜单栏图标将自动刷新为用量状态
@@ -185,4 +185,4 @@ APIUsageStatusTests/                # 单测 + 快照测试，覆盖各供应商
   - **若不使用 OpenCode Go**：其余供应商在开启或关闭沙箱下行为完全一致，可重新开启沙箱。
 - **API Key** — 存储在 Keychain（InternetPassword 类型），不落磁盘明文
 - **网络** — 仅 HTTPS 访问供应商 API，不传输任何用户数据
-- **日志** — os.Logger，生产环境自动屏蔽敏感信息
+- **日志** — os.Logger，默认按 `.private` 脱敏屏蔽；显式 `.public` 仅限确认不含密钥与账号标识的字段（Kimi 失败日志只输出白名单数值摘要，非 2xx 原始 body 默认走 `.private`）

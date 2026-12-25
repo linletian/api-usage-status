@@ -12,7 +12,7 @@
 | DeepSeek | 充值/赠送/总余额、货币单位；峰谷时段指示（北京时间 09:00–12:00、14:00–18:00） | `api.deepseek.com/user/balance` |
 | GitHub Copilot | 月度 `premium_interactions` 剩余百分比 | `api.github.com/copilot_internal/user` |
 | OpenCode Go | 5h / weekly / monthly 窗口用量百分比（服务端记账，仅套餐内用量） | `opencode.ai/zen/go/v1/usage`（Zen API Key） |
-| Kimi | 5h 滚动限流窗口 + 周订阅配额百分比 | `api.kimi.com/coding/v1/usages` |
+| Kimi | 5h 滚动限流窗口 + 月度共享额度百分比（无周限额） | `api.kimi.com/coding/v1/usages` |
 
 功能：菜单栏双行堆叠图标（每启用 metric 一个槽位）、点击弹出用量面板、阈值告警系统通知、余额历史追踪（周/月/近7天/近30天日均）、Deep-Link 到各供应商 Web 控制台。
 
@@ -140,6 +140,8 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
 ```
 
 > `CODE_SIGNING_ALLOWED=NO` 是必须的：工程无 `DEVELOPMENT_TEAM`，test bundle 会被 ad-hoc 签名，macOS 拒绝 dlopen（`mapped file has no Team ID`），测试在加载阶段就失败。
+>
+> **测试宿主与 iCloud Documents 环境注意（2026-12-25）**：`AppDelegate.applicationDidFinishLaunching` 在检测到 XCTest 宿主时直接返回（`AppDelegate.shouldSkipRuntimeInitForTests`），不会启动菜单栏、真实 Keychain 读取/预热、通知权限请求、`grep` 子进程或自动刷新；`PersistenceService` 支持注入 `directory:` 参数，读写持久化文件的测试均注入独立临时目录。若 worktree 放在 **iCloud 同步的 `~/Documents`** 下，无签名测试宿主（独立 bundle 身份）读取 `ReferenceImages/*.png` 可能卡在内核 `open()`（本机 CloudDocs 环境实测，与代码改动无关）——此时把源码复制到非 iCloud 路径（如 `/tmp/verify-src`）用独立 DerivedData 跑全量 `xcodebuild test` 即可通过。
 
 **测试策略**：
 

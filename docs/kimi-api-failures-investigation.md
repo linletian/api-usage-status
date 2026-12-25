@@ -4,9 +4,10 @@
 > **状态**: **根因已实机确认(2026-08-08/09 日志),修复已落地 PR #17** —— API 在数值为 0 时**省略** `used` 字段(proto3 JSON 零值省略语义),parser 的 `numericValue` 把缺字段当致命错误,整次 refresh abort。CLI 用 protobuf 生成的解析器,缺字段默认为 0,所以 `/usage` 永远正常。处置见 §6 已确认行。
 > **报告**: app 调 Kimi API 经常失败,但 `kimi` CLI 的 `/usage` 始终正常
 >
-> **⚠️ 2026-12-25 隐私脱敏紧急提示（优先阅读）**：2026-12-25 实机抓取证实，`/usages` 的 2xx 响应新增了 `booster_wallet` 块，内含真实 `userId`、钱包 `id`、`balance.id` 等账号/钱包标识。实测原始响应体共约 1628 字符，`"booster_wallet"` 位于**第 250 个字符**、`"userId"` 位于**第 312 个字符**，**完全落在 `utf8Preview()` 的前 512 字符截断范围内**。因此：
-> 1. **立即停止按 §4 第 4 步原样复制粘贴 `body=` 日志到 issue**：贴日志前必须**整段删除 `body=`（或只保留 `url` / `statusCode` / `error`）**，否则会泄露本人 `userId` 与钱包标识。
-> 2. 本文 §3、§8、§9 中「Kimi `/usages` 响应无 PII、`KimiSupplier` 打 `.public` body 安全」的结论自 2026-12-25 起**已失效**（下文保留历史原文作记录，但失效处以本提示为准）。代码侧修复（白名单纯数值摘要 / `.private` 回退）已纳入 `docs/plans/fix-issue26/kimi-weekly-removal-monthly-quota-plan.md` §5.9。
+> **⚠️ 2026-12-25 日志脱敏说明（相关代码已修复，旧版本日志仍须脱敏）**：2026-12-25 实机抓取证实，`/usages` 的 2xx 响应新增了 `booster_wallet` 块，内含真实 `userId`、钱包 `id`、`balance.id` 等账号/钱包标识（实测 `"booster_wallet"` 位于第 250 字符、`"userId"` 位于第 312 字符，均落在 `utf8Preview()` 的前 512 字符内）。在**修复前的旧构建**上，`KimiSupplier` 曾把解析失败的 2xx body 前 512 字符以 `privacy: .public` 写入系统日志。
+> - **当前代码（本分支起）已修复**：解析失败日志不再输出原始 body，改为 `body_summary=`（`KimiResponseParser.diagnosticSummary` 白名单纯数值/固定标签摘要）；同时 Kimi 已关闭 `exposesFailureBodyInLog`，非 2xx `body=` 回到 `NetworkClient` 默认 `.private`。
+> - **外贴规则**：当前代码的 `body_summary=` 可直接贴；但**任何旧构建产生的 `body=` 原文都不要贴到公开 issue/文档**，必须整段删除 `body=`（只保留 `url` / `statusCode` / `error`）。
+> - 另注：2026-12-25 起官方已取消 Kimi 周限额，`usage` 周配额解析已下线。下文 §3–§9 中涉及原始 `body=` `.public` 记录和「无 PII」的段落保留 2026-08 历史记录，当前状态以本提示与 §9 表注为准（完整修复方案见 `docs/plans/fix-issue26/kimi-weekly-removal-monthly-quota-plan.md` §5.9）。
 
 ---
 
@@ -46,8 +47,10 @@
 
 | 位置 | 触发条件 | 日志内容 |
 |------|---------|---------|
-| `NetworkClient.swift:41-70` | HTTP status 非 2xx(对**所有** supplier) | `HTTP error: url=<endpoint URL>, statusCode=<code>, body=<前 512 字符>` |
-| `KimiSupplier.swift:19-42` | parser 抛错(任意 `RefreshError`) | `Kimi response parse failed: provider=<Provider rawValue>, url=<endpoint URL>; error=<error description>; body=<前 512 字符>` |
+| `NetworkClient.swift:41-70` | HTTP status 非 2xx(历史 2026-08 对 Kimi opt-in `.public`；**现行 Kimi 未 opt-in，走 `.private`**，仅 OpenCode Go 仍 `.public`) | `HTTP error: url=<endpoint URL>, statusCode=<code>, body=<前 512 字符>`（Kimi 现为 `<private>`） |
+| `KimiSupplier.swift`（历史行号为 `19-42`） | parser 抛错(任意 `RefreshError`)（**现行日志形态已改为白名单摘要**） | 历史：`...; body=<原始 body 前 512 字符>`（`.public`）；**现行**：`Kimi response parse failed: provider=..., url=...; error=<error description>; body_summary=<白名单纯数值/固定标签摘要>`（`body_summary` 不含原始字符串） |
+
+> **现行补充（2026-12-25 修复后）**：`error=` 对应的 `KimiResponseParser` `parsingError` 文案也不再拼入非数值字段的原始字符串值（只写字段名与类型名），因此 `body_summary` 与 `error` 两部分均可安全公开显示。下表/列表中关于 4 KB/512 截断的说明对 `body_summary` 由固定标签天然满足（输出远短于 512 字符）。
 
 **实现细节**:
 - 截断方式: 先取 `data.prefix(4096)` (4 KB 字节窗口,足以覆盖 512 个 UTF-8 字符的最坏情况),再 `String(data:encoding:.utf8)`,最后 `String(s.prefix(512))` 按字符切。**不是** `data.prefix(512)` 按字节切(那样会在多字节字符中间切断,导致 `String(data:encoding:)` 返回 nil,日志变成 `<undecodable>`)。
@@ -64,7 +67,7 @@
    log show --predicate 'subsystem == "com.example.APIUsageStatus" AND category == "network"' --last 5m
    ```
    或在 Console.app 过滤 `subsystem:com.example.APIUsageStatus`
-4. **（2026-12-25 起修正脱敏要求）** 日志只贴 `url` / `statusCode` / `error` 部分；**必须先把 `body=` 起的内容整段删掉再贴到公开 issue 或文档**（新响应前 512 字符内含真实 `userId` 与钱包 ID，见文首紧急提示）。若本机内部排查确需看 body 结构，仅在本地脱敏后摘录 `usages` / `limits` 字段
+4. 贴日志规则（2026-12-25 更新）：**当前代码**日志含 `body_summary=`（白名单纯数值摘要，安全），可直接复制该行；若日志来自**未修复的旧构建**（含 `body=` 原文而非 `body_summary=`），**必须先把 `body=` 起的内容整段删掉再贴到公开 issue 或文档**（旧日志前 512 字符含真实 `userId` 与钱包 ID，见文首提示）。若本机内部排查确需看原始 body，仅在本机查看并脱敏后摘录 `usages` / `limits` 配额字段
 
 ### 4.1 实机验证(合并前必做,别跳)
 
@@ -159,7 +162,7 @@ CLI `/usage` 用 protobuf 生成的解析器,缺字段按默认值 0 处理,所�
 
 ## 9. Leak 面评估
 
-> **⚠️ 本节「Kimi 响应体安全 / 无 PII」结论自 2026-12-25 起已失效**：当日实机响应新增 `booster_wallet`（含真实 `userId`、钱包 `id` 等），且这些字段落在 `utf8Preview()` 前 512 字符内。下表保留 2026-08 原评估作历史记录，凡与本提示冲突处以本提示与 `docs/plans/fix-issue26/kimi-weekly-removal-monthly-quota-plan.md` §5.9 为准。
+> **⚠️ 本节「Kimi 原始响应体安全 / 无 PII」历史结论自 2026-12-25 起已失效，且代码已改为安全方案**：当日实机响应新增 `booster_wallet`（含真实 `userId`、钱包 `id` 等），落在 `utf8Preview()` 前 512 字符内。当前代码已改为：解析失败只以 `.public` 输出白名单 `body_summary`（纯数值与固定标签），Kimi 非 2xx body 回到默认 `.private`，`numericValue` 错误文案不再拼原始值。下表已按现行实现更新评估，同时保留历史错误结论的更正说明。
 
 按 `AppLogger.osLogger` 的注释,失败路径上 `privacy: .public` 的字段有:
 
@@ -167,8 +170,8 @@ CLI `/usage` 用 protobuf 生成的解析器,缺字段按默认值 0 处理,所�
 |------|------|
 | URL | 安全。Kimi/Copilot/DeepSeek/MiniMax 端点 URL 不带 query 参数。 |
 | HTTP status code | 安全。 |
-| 响应体(NetworkClient 通用) | **默认安全**。非 2xx 分支以 `.private` 记录,`log show` 里渲染为 `<private>`;配置了 `Endpoint.exposesFailureBodyInLog = true` 的 endpoint 放开为 `.public`（历史注：OpenCode Go 错误体为 `{type,error}` JSON；Kimi 的非 2xx 豁免在修复方案中建议一并收回）。上游网关的 4xx 错误体仍可能回显凭证片段或账号标识——这是默认 `.private` 的理由。 |
-| 响应体(KimiSupplier) | ~~**安全**~~ **2026-12-25 起不安全（含账号标识）**：历史原文「Kimi `/usages` 响应是 quota 数字，无 PII」已不成立；新响应前 512 字符含真实 `userId` 与钱包 `id`，不得原样以 `.public` 输出或贴到公开 issue。 |
-| error 实例 | 内部 RefreshError（注：当前 `numericValue` 抛错文案会拼入非数值字段的原始字符串值 `value`，若异常字段含敏感串也会随 `error` 的 `.public` 插值输出，已在 §5.9 计划中一并收敛）。 |
+| 响应体(NetworkClient 通用) | **默认安全**。非 2xx 分支默认以 `.private` 记录（Kimi 已取消 opt-in），`log show` 里渲染为 `<private>`；仅 OpenCode Go 仍配置 `Endpoint.exposesFailureBodyInLog = true`（其错误体为 `{type,error}` JSON）。上游网关的 4xx 错误体仍可能回显凭证片段或账号标识——这是默认 `.private` 的理由。 |
+| 响应体(KimiSupplier) | **现行：安全（仅白名单数值摘要）**。日志输出 `body_summary`（`diagnosticSummary` 只输出固定标签、0/1 布尔位、格式化数值和 epoch ms 整数，不回显响应中的任意字符串或键名；非 JSON 只输出字节数）。历史错误结论「Kimi `/usages` 原始 body 无 PII」作废：2026-12-25 起原始 body 前 512 字符含真实 `userId` 与钱包 `id`，旧版 `.public` 原始 body 日志严禁原样外贴。 |
+| error 实例 | 内部 RefreshError。现行 Kimi `numericValue` 抛错文案只含字段名与 `type(of:)` 类型名，不再拼入非数值字段的原始字符串值 `value`（其他供应商的 error 文案仍按各自 parser 现状处理，不外推到 Kimi 以外的公开豁免）。 |
 
 如果将来某个 supplier 失败响应体里出现 PII/账号标识,~~应该在该 supplier 内部 catch 块用 `.public` 显式 log~~（**2026-12-25 更正**：不应再以 `.public` 输出原始 body；如需保留公开诊断，使用只含白名单数值与固定标签的纯函数摘要，或将 body 设为 `.private` 并在本机用 `log show --private` 排查）。

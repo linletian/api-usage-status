@@ -11,9 +11,9 @@ struct Endpoint {
     /// body at `privacy: .public`. Error bodies from upstream gateways can
     /// echo credential fragments or account identifiers, so the default is
     /// `false` (body rendered `<private>`); enable only for endpoints whose
-    /// error bodies are known to be PII-free — currently Kimi (see
-    /// `docs/kimi-api-failures-investigation.md`) and OpenCode Go (generic
-    /// `{type, error}` JSON).
+    /// error bodies are known to contain no credentials or account identifiers
+    /// — currently OpenCode Go only (generic `{type, error}` JSON). Kimi does
+    /// NOT opt in (`/usages` payloads can carry user/wallet identifiers).
     let exposesFailureBodyInLog: Bool
 
     init(

@@ -156,4 +156,4 @@ PR #14 合并后,PR #15 的评审发现两处实现与 §7 策略不一致,分�
 
 这两处不影响本 PR 的语义,**只是为了能验证 Copilot 修复而必须先解开的卡点**。如希望保留独立原子提交,可拆为 `fix(test): repair pre-existing compile errors in RefreshServiceMappingTests` 单独 PR。
 
-另:`KimiResponseParserTests.testUnparseableWeeklyResetTimeDoesNotDeclareFiveHourPolicy` 当前在 main 上也会失败(本分支同样),与本次修复无关,未处理。
+另（2026-07-30 时点历史记录）:`KimiResponseParserTests.testUnparseableWeeklyResetTimeDoesNotDeclareFiveHourPolicy` 当时在当前 main 上也会失败(本分支同样),与本次 Copilot 修复无关,未处理。（状态注记，2026-12-25：该测试属于旧 Kimi weekly `usage` 解析契约，Kimi 官方取消周限额后已随 issue #26 适配移除，并替换为 5h/monthly policy 独立性用例，详见 `docs/provider-interfaces/kimi.md` §8。）

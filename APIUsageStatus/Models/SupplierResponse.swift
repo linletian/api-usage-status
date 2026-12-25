@@ -46,7 +46,7 @@ struct SupplierResponse: Equatable {
     let isAvailable: Bool
 
     /// Per-metric cycle-end fallback policy, keyed by `MetricConfig.key`
-    /// (e.g. `"kimi"`, `"kimi:weekly_percent"`). Default is empty; parsers
+    /// (e.g. `"kimi"`, `"kimi:monthly"`). Default is empty; parsers
     /// only set an entry when the response is missing a usable end time
     /// and the supplier's UX contract wants the previous snapshot's
     /// unexpired end time to be retained.

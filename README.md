@@ -27,7 +27,7 @@ A pure menu bar macOS app designed for macOS 13 that monitors MiniMax / DeepSeek
 | DeepSeek | Topped-up amount, gifted amount, total balance, currency unit; peak/off-peak indicator (09:00–12:00 and 14:00–18:00 Beijing Time, **weekdays only**; weekends always off-peak) | `api.deepseek.com/user/balance` |
 | GitHub Copilot | Monthly `premium_interactions` remaining percentage (Free / Pro / Pro+ / Business / Enterprise) | `api.github.com/copilot_internal/user` |
 | OpenCode Go | Usage percentage of the 5h / weekly / monthly windows (server-side metering, plan-only usage, consistent across devices) | `opencode.ai/zen/go/v1/usage` (Zen API key) |
-| Kimi | 5-hour rolling rate window + weekly subscription quota usage percentage (membership plans) | `api.kimi.com/coding/v1/usages` |
+| Kimi | 5-hour rolling rate window + monthly shared quota usage percentage (Kimi membership; no weekly cap) | `api.kimi.com/coding/v1/usages` |
 
 > **Note**: The DeepSeek peak/off-peak indicator above is fixed to **Beijing Time (UTC+8)**
 > and reflects the official pricing policy as of September 2026 (`policyVersion "2026-09"`):
@@ -60,7 +60,7 @@ Each provider has a different authentication model. All credentials are stored i
   - You can revoke the token at any time at https://github.com/settings/tokens.
 
 - **OpenCode Go** — Paste a Zen API Key (created at https://opencode.ai → your workspace → API keys). The supplier calls the official usage API (`GET https://opencode.ai/zen/go/v1/usage`), which reports plan-only usage metered server-side — consistent across multiple devices. See `docs/provider-interfaces/opencode_go.md` for the data layer and `docs/provider-interfaces/opencode_workspace_resolver.md` for how the workspace ID powering the "See details" deep link is recovered.
-- **Kimi** — Paste an API Key created in the Kimi Code Console (https://www.kimi.com/code/console → **Create API Key**). Requires an active Kimi membership with Kimi Code benefits; the key shares the membership quota. See `docs/provider-interfaces/kimi.md` for the endpoint and data contract.
+- **Kimi** — Paste an API Key created in the Kimi Code Console (https://www.kimi.com/code/console → **Create API Key**). Requires an active Kimi membership with Kimi Code benefits. Kimi Code has no weekly cap: usage is subject to the rolling 5-hour window and the shared monthly membership quota (`usages.limit_month_total`). See `docs/provider-interfaces/kimi.md` for the endpoint and data contract.
 
 ## System Requirements
 
@@ -115,7 +115,7 @@ Then press Cmd+R to run. After the app launches, an animated "AI" icon will appe
 
 1. Click the menu bar icon → **Settings**
 2. Click **+** (or **Add Your First Instance** on first run) to add an instance
-3. Select the provider — for MiniMax, choose which models to track and their windows (5h / weekly); for other providers, metrics are pre-configured
+3. Select the provider — for MiniMax, choose which models to track and their windows (5h / weekly); for OpenCode and Kimi, choose windows (5h / weekly / monthly for OpenCode; 5h / monthly for Kimi); other providers are pre-configured
 4. Enter a display name and a 2-3 character short name (for the menu bar), then paste your API Key (stored in Keychain)
 5. Configure alert thresholds
 6. The menu bar icon will automatically refresh to reflect usage status
@@ -187,4 +187,4 @@ APIUsageStatusTests/                # Unit + snapshot tests covering parsers,
   - **If you don't use OpenCode Go**: every other supplier works identically with or without sandbox, so you can re-enable it.
 - **API Key** — stored in Keychain (InternetPassword type), never written to disk in plain text
 - **Network** — only HTTPS access to provider APIs, no user data transmitted
-- **Logging** — os.Logger, sensitive information automatically masked in production
+- **Logging** — os.Logger, `.private` redaction by default; explicit `.public` fields are restricted to values confirmed free of secrets and account identifiers (Kimi failure logs emit only a whitelisted numeric summary, and raw non-2xx bodies default to `.private`)

@@ -2,10 +2,11 @@
 
 > 编写日期：2026-12-25
 > 文档位置：`docs/plans/fix-issue26/kimi-weekly-removal-monthly-quota-plan.md`
-> 当前状态：**修订计划已制定，代码尚未改动**。按 AGENTS.md §7.4「新机制先写设计文档」要求先行落盘；实施时须按 §7 清单与代码改动**逐 commit 同步**对应文档（遵守 AGENTS.md §7.2，不把文档推迟到后续 commit）。
+> 当前状态：**已实施（代码、测试与主文档已在同一原子实现提交中同步落地）**。前置设计/脱敏计划独立原子提交为 `4ad1431`，实施按方案 A 合并为一个原子 commit。最终采纳默认决策：**D1 = M1**（存量只删 weekly，不自动给老实例加 monthly；非空删空兜底 5h，原空数组保持暂停）、**D2 = `limit_month_total`**、**D3 = 采纳**（5h 优先 `limit_5h`、回退 `limits[]`）、**D4 = L1**（白名单纯数值摘要 `body_summary` + 关闭 Kimi `exposesFailureBodyInLog` + `numericValue` 不回显值）。另落地测试隔离补充（§5.10：`AppDelegate` XCTest 守卫、`SettingsViewModelTrackingToggleTests` 临时目录注入）。
+> 验证结果（2026-12-25）：全量无删减 `xcodebuild test`（在 `/tmp` 非 iCloud 路径复制源码全新构建，`CODE_SIGNING_ALLOWED=NO`）**413 tests，0 failures，TEST SUCCEEDED**（含全部既有 Golden Master 快照原基准匹配）；`Release` 构建 `BUILD SUCCEEDED` 且 ad-hoc 签名验证通过（未部署 `/Applications`）；全量测试前后用户真实 `instances.json` SHA256 完全一致；§7.7 `git grep` 与 §7.8 脱敏脚本均通过（详见 §7.8 D）。本机 iCloud `Documents` 内直接跑快照测试的环境性 `open()` 阻塞说明见 §5.10 与 `AGENTS.md` §5。
 > 关联 Issue：仓库 `linletian/api-usage-status` 中 **不存在 #28**（API 返回 404）；与本任务完全对应的现存 issue 为 **[#26 Kimi：官方已取消周限额，weekly 指标需复核](https://github.com/linletian/api-usage-status/issues/26)**。
 > 分支信息：本地分支已由 `fix/fix-issue28` 重命名为 **`fix/fix-issue26`**（未推送远端）；当前 worktree 目录路径仍为 `.../api-usage-status-myworktree/fix-fix-issue28`（目录名未改）。
-> 相关文档：`docs/provider-interfaces/kimi.md` §10（2026-12-25 实机复测契约记录）、`docs/ARCHITECTURE.md` §2.8 / §2.9 / §3.1 / §3.2、`docs/PRD.md` §3.3 / §3.5 / §3.8 / 附录 E（拟新增）。
+> 相关文档：`docs/provider-interfaces/kimi.md` §10（2026-12-25 实机复测契约记录）、`docs/ARCHITECTURE.md` §2.1 / §2.8 / §2.9 / §3.1 / §3.2、`docs/PRD.md` §3.3 / §3.5 / §3.8 / 附录 E（已新增）。
 
 ---
 
@@ -332,6 +333,15 @@
 - `NetworkClient.swift:41-48` 注释：其中 `currently just Kimi` 早已过时（`OpenCodeSupplier.swift:34` 也开了 `true`），趁本次改为不绑定具体供应商的中性描述（`for endpoints that opted in via exposesFailureBodyInLog`）。
 - `Utilities/Logger.swift:17-21` doc comment：删掉 `For Kimi the body is quota numbers (no PII), so this is safe` 例子，改为「`.public` 只能用于已验证不含密钥与账号标识的固定字段/白名单数值摘要，原始响应 body 一律视为可能含标识（如 Kimi `booster_wallet`）」。同段 `:30` 的 `Revisit once the Kimi diagnostic logging is retired` 也已过时（`KimiSupplier` 仍在记日志），顺手改成不依赖「Kimi 日志已下线」的准确表述。
 
+### 5.10 测试宿主隔离与本机环境验证补充（实施过程中落地）
+
+实施首轮全量测试时发现两处既有测试隔离问题（与业务逻辑无关，但会阻塞或污染全量测试），已随实现一并修复并写入 `ARCHITECTURE.md` §2.1 / §2.9：
+
+1. **`AppDelegate` 缺 XCTest 宿主守卫**：原 `applicationDidFinishLaunching` 在测试宿主中照常创建菜单栏项、读真实 Keychain（`ensureOpenCodePlaceholder` 在无签名测试包上触发 `SecurityAgent` 系统密码弹窗，后台线程卡 `SecItemCopyMatching`）、请求通知权限、跑 `/usr/bin/grep` 预热并调用 `proxy.initialize()` 读写真实 `instances.json` 和发真实刷新。已新增纯函数 `AppDelegate.shouldSkipRuntimeInitForTests` 并在启动最前面短路（附纯参数单测 `testUnitTestHostSkipsAppRuntimeInitializationUnderXCTest`）。正常用户启动路径不受影响。
+2. **`SettingsViewModelTrackingToggleTests.tearDown` 删除真实 `instances.json`**：该文件原用默认 Application Support `PersistenceService` 并在 `tearDown` 直接 `removeItem` 真实 `instances.json`。已改为每次注入独立临时目录（`PersistenceService(keychainService:directory:)` 的可选 `directory` 参数），测试读写与删除完全隔离，`tearDown` 只清理临时目录。
+
+**本机 iCloud `Documents` 环境事实与验证方法**：在完全去掉钥匙串弹窗（已启用上述守卫）后，`FlowingGlowBarTests` 与 `MenuBarIconRendererTests` 仍卡在读取 `~/Documents/.../ReferenceImages/*.png` 的 `Data(contentsOf:)` → 内核 `__open`。用临时刷盘诊断测试证实：同一测试宿主进程内读取 `/tmp` 下同一文件副本瞬间成功（3263 字节），读取 `~/Documents` 原路径立即永久卡在 `open()`；而无 bundle 身份的独立 ObjC 进程读原路径仅 5ms。根因是本机 `~/Documents` 处于 iCloud CloudDocs 管理下（`brctl` 可见同步队列长期异常），拦截无签名测试宿主 bundle 身份的目录文件 `open()`（非代码/快照内容问题）。诊断代码已全部删除；全量无删减测试通过在 `/tmp` 非 iCloud 路径复制源码全新构建执行验证。
+
 ---
 
 ## 6. 测试修订计划
@@ -389,8 +399,8 @@
 ### 6.6 脱敏测试与测试 fixture 脱敏（随 §5.9 落地）
 1. **清理既有 fixture 中的真实形态 `userId`**：`KimiResponseParserTests.swift:13` 的 `liveResponseJSON` 在 `user` 块里留有 2026-07-19 抓包带入的一个非占位真实 `userId` 字符串（此处不引用原值，避免二次落盘扩散；可用 `grep -n '"userId"' APIUsageStatusTests/KimiResponseParserTests.swift` 定位该行）。parser 并不读取 `user.userId`，把该值改为 `"..."` / `"<redacted>"` 或直接删掉 `userId` 字段（其它 fixture 若引用同一值一并处理），消除仓库内已提交的真实用户标识残留。
 2. **若选 L1（白名单摘要 `diagnosticSummary`）**，在 `KimiResponseParserTests` 追加纯函数单测（无需改 `DataUtf8PreviewTests`）：
-   - 构造带合成哨兵标识的响应：`"userId": "SENTINEL_USER_ID_LEAK_CHECK"`、`"businessId": "SENTINEL_BIZ_ID"`、`booster_wallet` 内放 `"id": "11111111-2222-3333-4444-555555555555"`、`"userId": "SENTINEL_USER_ID_LEAK_CHECK"`、`"walletId": "SENTINEL_WALLET_ID"`，同时 `usages` / `limits` 正常。
-   - 断言返回字符串**不包含**任一 `SENTINEL_*`、不含任何构造的 UUID 子串、不含 `"booster_wallet"` / `"walletId"` 字样，但**包含** `mt_ratio`（或所选摘要格式里的 `limit_month_total` 数值）与 `5h` 数值字段；断言 `summary.count <= 512`。
+   - 构造带合成哨兵标识的响应：`"userId": "SENTINEL_USER_ID_LEAK_CHECK"`、`"businessId": "SENTINEL_BIZ_ID"`、`booster_wallet` 内放 `"id": "SENTINEL_WALLET_ID_LEAK_CHECK"`、`"balance.id": "SENTINEL_BALANCE_ID_LEAK_CHECK"`、`"walletId": "SENTINEL_WALLET_ID_LEAK_CHECK"`，同时 `usages` / `limits` 正常（哨兵统一用 `SENTINEL_` 前缀的非 UUID 字符串，便于扫描脚本 0 复核噪声）。
+   - 断言返回字符串**不包含**任一 `SENTINEL_*`、不含 `"booster_wallet"` / `"walletId"` / `"userId"` 字样，但**包含** `monthTotal` / `limit5h` 白名单数值字段；断言 `summary.count <= 512`。
    - **恶意值注入测试**：故意把 `usages.limit_month_total.used_ratio` 设为字符串 `"SENTINEL_USER_ID_LEAK_CHECK"`（非数值）、把 `reset_time` 设为含哨兵的字符串 `"2027-SENTINEL-..."`，断言摘要里这两个位置只出现 `non_num` / `invalid` 固定标签，**哨兵原文零出现**（验证「不回显任意字符串」的防泄露本质）。
    - 非 JSON 输入（如 `"<html>SENTINEL_USER_ID_LEAK_CHECK</html>"`）→ 返回形如 `<non-json bytes=...>`，不含 HTML 或哨兵。
    - 真实 2026-12-25 fixture（已脱敏版）过摘要后各数值与预期一致。
@@ -590,9 +600,9 @@ PY
 
 #### D. 本次脱敏检查的实际执行结果（2026-12-25，脚本原样实测）
 - **凭证类规则零命中**：对上述全部已改/新增文件运行 §7.8 C 脚本（已修正为 `git ls-files -z --modified --others --exclude-standard`，确保新目录 `docs/plans/` 内的未跟踪文件不会被折叠漏扫），`PRIVATE_KEY` / `JWT` / `SK_KEY` / `BEARER_INLINE` / `NON_PLACEHOLDER_USER_OR_WALLET_ID` / `EMAIL` 均为 **0 命中**。
-- **唯一 1 个 review 命中已人工复核**：输出为 `scan done: 1 review hit(s)`，唯一命中行为 §6.6 测试设计示例里编造的合成占位 UUID（`UUID_REVIEW`，首段为 8 个 `1` 的那串测试值），非抓包真值，复核通过。（注：在结果说明里不要原样写出该完整 UUID，否则会因自引用再触发一次 `UUID_REVIEW`。）
-- **脚本首轮实际抓到并已清除的文档内嵌泄露**：首版脚本漏扫未跟踪新目录，修正后立即在本计划 §6.6 初稿第 1 条抓到作者在引用「旧测试 fixture 里的历史 `userId`」时把**原值直接抄进了计划文档**（`NON_PLACEHOLDER_USER_OR_WALLET_ID` 命中）。现已删除该原值、改为行号定位描述。这个真实案例印证了：**写脱敏说明时引用原敏感值，本身就是一种泄露**。
-- 另外：① 计划里的 `cd` 命令已去掉硬编码本机绝对路径 `/Users/linletian/...`，改用 `cd "$(git rev-parse --show-toplevel)"`（`AGENTS.md` 第 72、112 行原有的绝对路径 `cd` 属仓库既有内容，未改动）。② 发现并记录了**代码日志 + 文档指引共同导致的泄露面**（`KimiSupplier` `.public` 打印含 `booster_wallet.userId` 的前 512 字符 + 旧调查文档 §4 指引原样贴 `body=`）：已在旧调查文档和 `kimi.md` §10.4 立即加防误贴警告，并在 §5.9 / §6.6 制定白名单摘要修复与测试方案。③ 仓库测试文件 `KimiResponseParserTests.swift:13` 中既有的历史 `userId` 列入 §6.6 实施时清理。
+- **2 个 review 命中均已人工复核为非真值**：最终实现阶段的完整文件扫描输出为 `scan done: 2 review hit(s)`，两条均为 `UUID_REVIEW`，命中 `docs/PRD.md` §3.8 原有用例 JSON 中既有的 RFC 4122 文档通用占位 UUID（`550e8400` 开头的示例串，因本次改了 §3.8 段落导致整个已修改文件被扫描，非本次新增，此处故意不写出完整 UUID 以免自引用再触发一次）。本次新增的 `.swift` 代码与测试哨兵字符串 **0 命中**。
+- **迭代过程中被脚本实际抓到并清除的问题**（如实记录，验证脚本有效性）：① 首版脚本用 `git status --porcelain` 把未跟踪新目录折叠成 `?? docs/plans/`，漏扫了目录内新文件；改用 `git ls-files` 后立即在 §6.6 初稿抓到作者引用「旧测试 fixture 里的历史 `userId`」时把原值抄进了计划文档——已删除原值改为行号定位（印证了**写脱敏说明时引用原敏感值本身就是泄露**）。② 测试夹具里曾用一个 `@example.invalid` 形式的示例邮箱触发 1 次 `EMAIL` review，已将测试值改为无 `@` 的 `SENTINEL_EMAIL_LEAK_CHECK` 哨兵；后来在 §7.8 D 写这段复盘时又因为原样写出该示例邮箱触发 1 次自引用 `EMAIL` review，也已改为不含 `@` 的文字描述。脚本保持严格规则不放松。
+- 其他收尾确认：① 计划里的 `cd` 命令已去掉硬编码本机绝对路径 `/Users/linletian/...`，改用 `cd "$(git rev-parse --show-toplevel)"`（`AGENTS.md` 第 72、112 行原有的绝对路径 `cd` 属仓库既有内容，未改动）。② 已修复**代码日志 + 文档指引共同导致的泄露面**（旧版 `KimiSupplier` `.public` 打印含 `booster_wallet.userId` 的前 512 字符 + 旧调查文档 §4 指引原样贴 `body=`）：本次实现已落地 D4 白名单摘要日志并收回 Kimi 非 2xx `.public` 豁免，文档已同步说明。③ `KimiResponseParserTests.swift` 初稿中既有的历史真实 `userId` 已在本次实现中删除（测试不再包含非占位 `userId`）。
 
 ---
 

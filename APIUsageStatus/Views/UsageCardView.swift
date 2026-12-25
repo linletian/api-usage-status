@@ -190,6 +190,12 @@ struct UsageCardView: View {
             case "monthly": return "Monthly"
             default:       return ""
             }
+        case Provider.kimi.rawValue:
+            switch slot.metricSnapshots.first?.window {
+            case "5h":      return "5h"
+            case "monthly": return "Monthly"
+            default:        return ""
+            }
         default: return ""
         }
     }

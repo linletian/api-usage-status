@@ -15,8 +15,9 @@ struct AppLogger {
     /// annotations cannot be silently dropped.
     ///
     /// Use `.public` ONLY for diagnostic payloads that are safe to
-    /// surface in the system log — never for tokens, secrets, or PII.
-    /// For Kimi the body is quota numbers (no PII), so this is safe; the
+    /// surface in the system log — never for tokens, secrets, PII, or raw
+    /// response bodies (e.g. Kimi `/usages` carries `booster_wallet` user/wallet
+    /// IDs; `KimiSupplier` logs only its whitelisted numeric summary). The
     /// generic NetworkClient path redacts bodies unless the endpoint
     /// opted in via `Endpoint.exposesFailureBodyInLog`.
     ///
@@ -26,8 +27,8 @@ struct AppLogger {
     /// the "bodies default to .private" policy without a compiler
     /// error. A spec wrapper such as `func publicError(_ literal:
     /// StaticString, _ args: CVarArg...)` — or a DEBUG-only gate —
-    /// would keep `.public` use opt-in and greppable. Revisit once the
-    /// Kimi diagnostic logging is retired (see
+    /// would keep `.public` use opt-in and greppable. Revisit if call
+    /// sites proliferate (see
     /// `docs/kimi-api-failures-investigation.md` §9).
     var osLogger: os.Logger { logger }
 

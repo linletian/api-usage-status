@@ -26,7 +26,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// for the AppDelegate's lifetime.
     private var lifecycleObservers: [(NSObjectProtocol, NotificationCenter)] = []
 
+    /// When the app binary acts only as the host for an XCTest bundle, skip all
+    /// runtime side effects (menu bar item, Keychain reads/prewarm, notification
+    /// permission calls, OpenCode log grep subprocess and automatic refresh).
+    /// Otherwise a `CODE_SIGNING_ALLOWED=NO` test host triggers a SecurityAgent
+    /// keychain prompt and touches the user's real `instances.json`.
+    static func shouldSkipRuntimeInitForTests(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        hasXCTestClass: Bool = NSClassFromString("XCTestCase") != nil
+    ) -> Bool {
+        environment["XCTestConfigurationFilePath"] != nil || hasXCTestClass
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if Self.shouldSkipRuntimeInitForTests() {
+            return
+        }
+
         AppLogger.lifecycle.info("app launched at \(Date())")
         observeLifecycle()
 

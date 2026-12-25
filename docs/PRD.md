@@ -112,11 +112,11 @@
 | 供应商 | 统计维度 | 类型 | 数据接口 | Period / 窗口 |
 |--------|----------|------|----------|---------------|
 | OpenCode Go | 5h / Weekly / Monthly 多窗口用量百分比（服务端记账，仅套餐内用量） | 周期配额型 | `GET https://opencode.ai/zen/go/v1/usage` | 5 小时滚动 / 自然周 / 订阅月 |
-| Kimi | 5h 滚动限流窗口 + 每周订阅配额（会员套餐，固定单 group 双指标） | 周期配额型 | `GET https://api.kimi.com/coding/v1/usages` | 5 小时滚动窗口 + 订阅周（每 7 天重置） |
+| Kimi | 5h 滚动限流窗口 + 月度共享额度已用百分比（固定 group `kimi`，5h 与 monthly 两个可选窗口，无周限额） | 周期配额型 | `GET https://api.kimi.com/coding/v1/usages` | 5 小时滚动窗口 + 订阅月（按订阅周期刷新，连续包月每周期 30 天，非自然月） |
 
 > **说明**：OpenCode Go 自 2026-09 起通过官方 Usage API（PR #16513）查询，Bearer Zen API Key 鉴权；服务端仅统计套餐内用量，多设备数据口径一致（历史版本曾读本地 SQLite，已移除）。该供应商为纯 HTTPS 调用；App Sandbox 关闭的原因仅剩 WorkspaceResolver 的本地日志 grep，详见 §3.6 安全说明。
 >
-> **Kimi 说明**：`/coding/v1/usages` 是 Kimi Code CLI `/usage` 面板的后端端点，未在公开 API 文档中列出，存在改版风险。使用 Kimi Code Console（https://www.kimi.com/code/console）创建的 API Key（Bearer 认证），与会员套餐共享配额。周配额 `limit ≤ 0` 或 `usage` 块缺失时按无限套餐处理（flowing glow bar，与 MiniMax 周配额未激活一致）。该供应商为纯 HTTPS 调用，无需沙箱例外。数据契约与风险详见 `docs/provider-interfaces/kimi.md`。
+> **Kimi 说明**：`/coding/v1/usages` 是 Kimi Code CLI `/usage` 面板的后端端点，未在公开 API 文档中列出，存在改版风险。使用 Kimi Code Console（https://www.kimi.com/code/console）创建的 API Key（Bearer 认证）。自 2026-12-25 起 Kimi 官方已取消周限额：Kimi Code 仅保留滚动 5 小时频率窗口，同时受 Kimi 会员**月度共享额度池**约束（月总额度用尽会冻结 Kimi Code，直至月度重置、升级订阅或开启加油包兜底）。App 从响应的 `usages.limit_5h`（缺失时回退 `limits[]` 300 分钟窗口）读取 5h 用量，从 `usages.limit_month_total.used_ratio` 与 `reset_time` 读取月度用量与重置时间；服务端遗留的顶层 `usage` 块已忽略，`limit_month_total` 整块缺失时按未跟踪/无限样式展示（`isUnlimited`），不影响 5h 刷新。该供应商为纯 HTTPS 调用，无需沙箱例外。完整数据契约与风险详见 `docs/provider-interfaces/kimi.md`，API 摘要见附录 E。
 
 ### 3.4 数据刷新
 
@@ -160,7 +160,7 @@
 - 应用首次启动且无配置时，菜单栏显示两行动画图标 —— 首行固定 "AI"（品牌标识），底行循环 `%` → `%%` → `%%%`（1 秒间隔）；左键点击始终打开用量面板，面板内展示空状态（Empty State），包含「添加第一个服务」按钮，点击后进入设置窗口
 
 **服务实例管理**
-- 添加实例：选择供应商。MiniMax 实例自动发现 API 返回的所有能力桶（`model_name`），用户可勾选需要跟踪的能力桶及对应窗口（5h / weekly）；OpenCode Go 实例可选择跟踪的窗口（5h / weekly / monthly）；Kimi 实例可勾选固定的双窗口（5h 滚动限流 / weekly 周配额）；其他供应商自动配置默认指标
+- 添加实例：选择供应商。MiniMax 实例自动发现 API 返回的所有能力桶（`model_name`），用户可勾选需要跟踪的能力桶及对应窗口（5h / weekly）；OpenCode Go 实例可选择跟踪的窗口（5h / weekly / monthly）；Kimi 实例可勾选两个固定窗口（5-Hour Window 5h 滚动限流 / Monthly Window 月度共享额度，新建默认均勾选，无 weekly）；其他供应商自动配置默认指标
 - 每个实例可配置：
   - **显示名**：自定义名称（如「MiniMax-文字」「DS-主号」），**默认空**
   - **显示名简称**：2 个英文字母，用于菜单栏槽位，**默认空**
@@ -355,6 +355,8 @@ DeepSeek 等余额型 API 仅提供剩余余额，不提供当日用量接口。
 | `settings` | object | 全局设置（刷新间隔、色彩模式、开机自启、通知开关），所有实例共用 |
 
 > **注意**：`instances.json` 仅存储配置元数据，不含 API 凭证（Keychain 管理）和用量历史数据（各实例独立 JSON 文件，见 3.7 节）。
+>
+> **供应商废弃指标清理**：`loadInstances()` 读取实例时会按当前 `metrics`（v2 字段）幂等清理已废弃的指标项——目前用于移除 Kimi 已下线的 weekly 指标（`kimi:weekly_percent`）。清理只删除废弃项并保留其余指标的短名、顺序和菜单栏开关，不自动为老实例添加新窗口；若某 Kimi 实例只勾选了 weekly，删空后兜底补默认 5h 指标，而原本 `metrics` 就是空数组（用户主动暂停全部指标）的实例保持为空。有实际变更时才原子写回 `instances.json`，不修改顶层 `schema_version`（保持 `2`），也不触碰 MiniMax / OpenCode 的周配额指标。
 > 
 > **实例删除**：删除实例时同步清理：① `instances.json` 中移除该实例条目；② 删除该实例对应的余额用量历史 JSON 文件（路径由实例 `uuid` 派生）；③ 若删除后无其他实例引用同一 `api_key_ref`，则一并删除 Keychain 中对应的 API Key 条目。
 
@@ -676,3 +678,59 @@ Accept: application/json
 2. 应用 → Settings → Add Instance → Provider 选 "GitHub Copilot" → Dimension 选 "Premium Interactions" → 粘贴 PAT
 3. 菜单栏出现新条目，首次刷新后显示本月用量百分比
 
+
+
+---
+
+## 附录 E：Kimi 用量查询接口（2026-12-25 现行契约）
+
+- **端点**：`GET https://api.kimi.com/coding/v1/usages`（无 query 参数、无 body）
+- **鉴权**：`Authorization: Bearer <Kimi Code Console API Key>`（Console 地址 https://www.kimi.com/code/console；API Key 仅存 Keychain，配置中以 `api_key_ref` 引用，绝不落盘明文、不入日志）
+- **官方产品规则（2026-12-25）**：Kimi Code **取消周限额**，仅保留每 5 小时滚动频率窗口；所有会员与 Kimi 会员计划**共享月度总额度池**（Agent、Kimi、Kimi Code 等功能共同消耗），月总额度打满会冻结 Kimi Code，直至月度重置、升级订阅或开启加油包（Extra Usage）兜底。月度额度按**订阅周期**按月刷新（连续包月每个周期 30 天），与自然月无关、不结转（官方依据：https://www.kimi.com/code/docs/kimi-code/membership.html 与 https://www.kimi.com/help/membership/membership-update-rules）。
+- **权威数据契约**：完整 `rawData` 键表、严格性与错误处理见 `docs/provider-interfaces/kimi.md`；本节为 PRD 接口摘要。
+
+### E.1 实测响应骨架（2026-12-25 脱敏）
+
+Console API Key 与 CLI OAuth token 实测均返回 HTTP 200，顶层键为 `usage`、`limits`、`booster_wallet`、`usages`（不再返回旧版 `user` / `parallel` / `totalQuota` 等字段）。以下示例省略了 `booster_wallet` 内真实存在的 `id` / `userId` / `walletId` 等标识字段：
+
+```json
+{
+  "usage": { "limit": "100", "remaining": "100", "resetTime": "2026-12-27T07:28:22.405539Z" },
+  "limits": [
+    { "window": { "duration": 300, "timeUnit": "TIME_UNIT_MINUTE" },
+      "detail": { "limit": "100", "used": "10", "remaining": "90", "resetTime": "2026-12-25T10:28:22.405539Z" } }
+  ],
+  "booster_wallet": { "status": "STATUS_DISABLED" },
+  "usages": {
+    "limit_5h": { "used_ratio": 0.1033, "reset_time": "2026-12-25T10:28:22Z" },
+    "limit_month_total": { "used_ratio": 0.6183, "reset_time": "2027-01-07T00:00:00Z" },
+    "limit_month_code": { "used_ratio": 0.5485, "reset_time": "2027-01-07T00:00:00Z" }
+  }
+}
+```
+
+### E.2 字段 → 内部映射
+
+| 服务端字段 | 内部 `MetricConfig` / `rawData` | 映射规则与说明 |
+|---|---|---|
+| `usages.limit_5h.used_ratio` | `MetricConfig(key: "kimi", group: "kimi", window: "5h")`；`rawData["kimi"]` | `used_ratio` 为 0–1 JSON number 比例（容错数值字符串），已用百分比 = `used_ratio × 100`（clamp 到 0…100，`%.1f` 格式化）。`limit_5h` 条目块**整体缺失**时回退 `limits[]` 中 300 分钟项的 `detail`（`used / limit × 100`，`detail.used` 键缺失按 0，`detail.limit` 缺失或非数值抛错） |
+| `usages.limit_5h.reset_time`（无效/缺失回退 `detail.resetTime`） | `rawData["kimi:end_time"]` | ISO 8601 转 epoch 毫秒字符串；无法得到有效时间时写 `"0"` 并对 `"kimi"` 声明 `.retainPreviousIfResponseMissing` |
+| `usages.limit_month_total.used_ratio` | `MetricConfig(key: "kimi:monthly", group: "kimi", window: "monthly")`；`rawData["kimi:monthly"]` | 月度共享额度已用百分比 = `used_ratio × 100`（clamp 0…100，`%.1f`）。块内 `used_ratio` 键缺失按 0 处理 |
+| `usages.limit_month_total.reset_time` | `rawData["kimi:monthly:end_time"]` | 月度重置时刻 epoch 毫秒（实测秒级精度 ISO 8601 字符串）；不可解析写 `"0"` 并对 `"kimi:monthly"` 声明 `.retainPreviousIfResponseMissing` |
+| `limit_month_total` 整块缺失 | `kimi:monthly:unlimited = "true"`，`kimi:monthly = "0.0"` | **不抛错**（避免只勾选 5h 的用户整次刷新失败）；UI 显示无限样式（`∞ unlimited` / 菜单栏 `∞`），不阻断 5h；块存在时 `kimi:monthly:unlimited = "false"` |
+| `usages.limit_month_code` | 不写入独立指标 | 它是 `limit_month_total` 中由 Kimi Code 贡献的构成明细，不是第二道独立月度上限 |
+| 顶层 `usage`（单数） | 完全忽略 | 遗留兼容块，实测数值与重置时间均不代表真实配额；即使内部字段畸形也不读取、不报错，不发射任何 weekly 键 |
+| `booster_wallet` | 完全忽略（配额解析） | 加油包（Extra Usage）钱包，`monthlyUsed`/`monthlyChargeLimit` 是人民币消费金额而非月度配额；含 `userId` 等标识，禁止写入公开日志或文档 |
+
+### E.3 严格性与失败诊断脱敏
+
+- **`used_ratio` 严格性**：键存在时为 `null`（`NSNull`）、非数值或 NaN/Infinity 等非有限数 → 抛 `RefreshError.parsingError`；抛错文案只包含字段名与值类型名（`type(of:)`），**不回显原始值字符串**。`limit_5h` 块存在但 `used_ratio` 非法时不回退 `limits` 掩盖损坏。
+- **窗口缺失容错**：5h 两个来源块全缺 → `kimi = "0.0"`、`kimi:status = "0"` 并声明 5h retain 策略，不抛错；`limit_month_total` 整块缺失 → 无限样式 + retain 策略，不抛错。5h 与 monthly 的 `metricCycleEndPolicies` 键分别为完整 metric key `"kimi"` 与 `"kimi:monthly"`，互不污染。
+- **失败诊断日志脱敏**：解析失败时 `KimiSupplier` 只以 `.public` 输出 `body_summary=`（`KimiResponseParser.diagnosticSummary` 生成的纯数值/固定标签白名单摘要，绝不输出原始报文或标识字段）；`KimiSupplier` 未开启 `exposesFailureBodyInLog`，非 2xx 原始 body 由 `NetworkClient` 默认以 `.private` 记录。贴公开 issue 时禁止粘贴旧版本产生的未脱敏 `body=` 原文。
+
+### E.4 配置流程与存量迁移（用户视角）
+
+1. 应用 → Settings → 添加实例 → Provider 选 `Kimi` → 粘贴 Kimi Code Console API Key。
+2. 指标列表提供 `5-Hour Window`（5h）与 `Monthly Window`（月度共享额度）两个勾选窗口，新建默认均勾选；可分别开关并配置 2–3 位菜单栏短名（如 5h 用 `KM5`、月度用 `KMM`）。
+3. 老版本升级兼容：升级后首次加载 `instances.json` 时，自动从 Kimi 实例中移除已废弃的 `kimi:weekly_percent` 配置并原子落盘（`schema_version` 保持 2）。存量实例只删 weekly、不自动加 monthly（原 5h 的短名与菜单栏开关保留），想显示月度额度可在编辑器勾选 `Monthly Window` 保存；仅含 weekly 的实例清洗后自动兜底为默认 5h，避免空槽位。
+4. 卡片右上角/底部 `See details` 跳转 `https://www.kimi.com/membership/subscription?tab=quota`（官方订阅配额页，可直接核对月度共享额度与重置时间）。

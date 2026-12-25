@@ -268,4 +268,31 @@ final class InstanceEditorViewValidationTests: XCTestCase {
         XCTAssertFalse(show,
                        "Banner is only for the all-disabled case")
     }
+
+    // MARK: - Kimi metric options (issue #26 — no weekly)
+
+    func testKimiMetricOptionsContainOnlyFiveHourAndMonthly() {
+        let options = KimiSupplier.metricOptions
+        XCTAssertEqual(options.map(\.window), ["5h", "monthly"])
+        XCTAssertEqual(options.map(\.key), ["kimi", "kimi:monthly"])
+        XCTAssertTrue(options.allSatisfy { $0.group == "kimi" })
+        XCTAssertFalse(options.contains { $0.window == "weekly" })
+        XCTAssertFalse(options.contains { $0.key == KimiSupplier.legacyWeeklyMetricKey })
+
+        let newState = stage(
+            selectedMetrics: options,
+            shortName: "KM",
+            isEditing: false,
+            provider: .kimi,
+            miniMaxModelNames: []
+        )
+        XCTAssertTrue(newState.isFormFilled, "Default 5h + monthly selection must be saveable for a new Kimi instance")
+    }
+
+    func testKimiSanitizedMetricsStripsWeeklyForEditorLoadAndSave() {
+        let fiveHour = MetricConfig(key: "kimi", group: "kimi", window: "5h", displayInMenuBar: true, shortName: "KM5")
+        let weekly = MetricConfig(key: KimiSupplier.legacyWeeklyMetricKey, group: "kimi", window: "weekly", displayInMenuBar: true, shortName: "KMW")
+        let cleaned = KimiSupplier.sanitizedMetrics([fiveHour, weekly])
+        XCTAssertEqual(cleaned, [fiveHour], "Editor sanitizer removes weekly and preserves 5h shortName")
+    }
 }

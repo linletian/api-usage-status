@@ -14,6 +14,18 @@ import XCTest
 /// end-state rather than the call shape.
 final class AppStateTrackingToggleTests: XCTestCase {
 
+    // MARK: - Test-host launch isolation guard
+
+    func testUnitTestHostSkipsAppRuntimeInitializationUnderXCTest() {
+        XCTAssertTrue(AppDelegate.shouldSkipRuntimeInitForTests())
+        XCTAssertFalse(AppDelegate.shouldSkipRuntimeInitForTests(environment: [:], hasXCTestClass: false))
+        XCTAssertTrue(AppDelegate.shouldSkipRuntimeInitForTests(
+            environment: ["XCTestConfigurationFilePath": "/tmp/sample.xctestconfiguration"],
+            hasXCTestClass: false
+        ))
+        XCTAssertTrue(AppDelegate.shouldSkipRuntimeInitForTests(environment: [:], hasXCTestClass: true))
+    }
+
     // MARK: - Fixtures
 
     private func makeInstance(

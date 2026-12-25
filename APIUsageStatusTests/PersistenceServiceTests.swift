@@ -281,6 +281,168 @@ final class PersistenceServiceTests: XCTestCase {
         XCTAssertFalse(decoded.needsMigration)
     }
 
+    // MARK: - Kimi retired weekly metric cleanup (issue #26)
+
+    private func makeIsolatedPersistence() -> (PersistenceService, URL) {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PersistenceServiceKimiTests-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+        return (PersistenceService(keychainService: KeychainService(), directory: tempDir), tempDir)
+    }
+
+    private func makeQuotaInstance(
+        provider: String,
+        shortName: String,
+        metrics: [MetricConfig],
+        dimension: String = "kimi"
+    ) -> Instance {
+        Instance(
+            uuid: UUID().uuidString,
+            provider: provider,
+            dimension: dimension,
+            metrics: metrics,
+            displayName: shortName,
+            shortName: shortName,
+            apiKeyRef: "test-ref-\(UUID().uuidString)",
+            enabled: true,
+            sortOrder: 0,
+            thresholds: .defaultQuota
+        )
+    }
+
+    func testLoadInstancesStripsKimiWeeklyAndPersistsWithoutTouchingOtherProviders() async throws {
+        let (service, tempDir) = makeIsolatedPersistence()
+
+        let fiveHour = MetricConfig(key: "kimi", group: "kimi", window: "5h", displayInMenuBar: true, shortName: "KM5")
+        let weekly = MetricConfig(key: KimiSupplier.legacyWeeklyMetricKey, group: "kimi", window: "weekly", displayInMenuBar: true, shortName: "KMW")
+        let kimi = makeQuotaInstance(provider: Provider.kimi.rawValue, shortName: "KM", metrics: [fiveHour, weekly])
+
+        let mmWeekly = MetricConfig(key: "general:weekly_percent", group: "general", window: "weekly", displayInMenuBar: true)
+        let minimax = makeQuotaInstance(
+            provider: Provider.minimax.rawValue,
+            shortName: "MX",
+            metrics: [MetricConfig(key: "general", group: "general", window: "5h"), mmWeekly],
+            dimension: "general"
+        )
+        let ocWeekly = MetricConfig(key: "weekly", group: nil, window: "weekly", displayInMenuBar: true)
+        let openCode = makeQuotaInstance(
+            provider: Provider.opencode.rawValue,
+            shortName: "OC",
+            metrics: [ocWeekly],
+            dimension: "weekly"
+        )
+
+        var settings = GlobalSettings.default
+        settings.refreshIntervalMinutes = 9
+        try await service.saveInstances([kimi, minimax, openCode], settings: settings)
+
+        let (loaded, loadedSettings, _) = await service.loadInstances()
+        XCTAssertEqual(loaded.count, 3)
+        XCTAssertEqual(loadedSettings.refreshIntervalMinutes, 9)
+
+        let loadedKimi = try XCTUnwrap(loaded.first { $0.provider == Provider.kimi.rawValue })
+        XCTAssertEqual(loadedKimi.metrics, [fiveHour], "Only weekly removed; 5h shortName/order preserved")
+        let loadedMM = try XCTUnwrap(loaded.first { $0.provider == Provider.minimax.rawValue })
+        XCTAssertTrue(loadedMM.metrics.contains(mmWeekly), "MiniMax weekly must not be touched")
+        let loadedOC = try XCTUnwrap(loaded.first { $0.provider == Provider.opencode.rawValue })
+        XCTAssertEqual(loadedOC.metrics, [ocWeekly], "OpenCode weekly must not be touched")
+
+        let fileURL = tempDir.appendingPathComponent("instances.json")
+        let diskData = try Data(contentsOf: fileURL)
+        let diskContainer = try JSONDecoder().decode(InstancesContainer.self, from: diskData)
+        XCTAssertEqual(diskContainer.schemaVersion, 2, "Schema version must not be bumped for value-level cleanup")
+        let diskKimi = try XCTUnwrap(diskContainer.instances.first { $0.provider == Provider.kimi.rawValue })
+        XCTAssertEqual(diskKimi.metrics, [fiveHour], "Cleanup must be persisted atomically to disk")
+
+        // Second load must be idempotent and NOT rewrite an already-clean file.
+        let mtimeBefore = try XCTUnwrap(
+            try FileManager.default.attributesOfItem(atPath: fileURL.path)[.modificationDate] as? Date
+        )
+        try await Task.sleep(nanoseconds: 60_000_000)
+        let (loadedSecond, _, _) = await service.loadInstances()
+        let mtimeAfter = try XCTUnwrap(
+            try FileManager.default.attributesOfItem(atPath: fileURL.path)[.modificationDate] as? Date
+        )
+        XCTAssertEqual(loadedSecond, loaded)
+        XCTAssertEqual(mtimeBefore, mtimeAfter, "Already-clean load must not rewrite instances.json")
+    }
+
+    func testSanitizedMetricsOnlyWeeklyFallsBackAndIntentionalEmptyStaysPaused() async throws {
+        let weeklyOnly = [MetricConfig(key: KimiSupplier.legacyWeeklyMetricKey, group: nil, window: nil)]
+        let fallback = KimiSupplier.sanitizedMetrics(weeklyOnly)
+        XCTAssertEqual(fallback.count, 1)
+        XCTAssertEqual(fallback.first?.key, "kimi")
+        XCTAssertEqual(fallback.first?.window, "5h")
+        XCTAssertTrue(fallback.first?.displayInMenuBar ?? false)
+        XCTAssertTrue(KimiSupplier.sanitizedMetrics([]).isEmpty, "Already-empty paused instance stays paused")
+
+        let (service, _) = makeIsolatedPersistence()
+        let onlyWeeklyInstance = makeQuotaInstance(
+            provider: Provider.kimi.rawValue,
+            shortName: "KW",
+            metrics: [MetricConfig(key: KimiSupplier.legacyWeeklyMetricKey, group: "kimi", window: "weekly", shortName: "KMW")]
+        )
+        let pausedInstance = makeQuotaInstance(
+            provider: Provider.kimi.rawValue,
+            shortName: "KP",
+            metrics: [],
+            dimension: ""
+        )
+        XCTAssertTrue(pausedInstance.metrics.isEmpty, "Helper precondition: empty metrics stay empty when dimension is empty")
+
+        try await service.saveInstances([onlyWeeklyInstance, pausedInstance], settings: .default)
+        let (loaded, _, _) = await service.loadInstances()
+
+        let loadedFallback = try XCTUnwrap(loaded.first { $0.uuid == onlyWeeklyInstance.uuid })
+        XCTAssertEqual(loadedFallback.metrics.first?.window, "5h")
+        let loadedPaused = try XCTUnwrap(loaded.first { $0.uuid == pausedInstance.uuid })
+        XCTAssertTrue(loadedPaused.metrics.isEmpty, "Intentionally paused empty-metrics instance must not gain 5h")
+    }
+
+    func testV1LegacyKimiWeeklyDimensionMigratesAndCleansUp() async throws {
+        let (service, tempDir) = makeIsolatedPersistence()
+        let settingsData = try JSONEncoder().encode(GlobalSettings.default)
+        let settingsJSON = try XCTUnwrap(try JSONSerialization.jsonObject(with: settingsData) as? [String: Any])
+
+        let sample = makeQuotaInstance(provider: "kimi", shortName: "KM", metrics: [], dimension: "")
+        let thresholdsData = try JSONEncoder().encode(sample.thresholds)
+        let thresholdsObj = try JSONSerialization.jsonObject(with: thresholdsData)
+
+        let v1Instance: [String: Any] = [
+            "uuid": "v1-kimi-uuid",
+            "provider": "kimi",
+            "dimension": KimiSupplier.legacyWeeklyMetricKey,
+            "display_name": "Legacy Kimi",
+            "short_name": "KM",
+            "api_key_ref": "legacy-ref",
+            "enabled": true,
+            "sort_order": 0,
+            "currency": NSNull(),
+            "thresholds": thresholdsObj
+        ]
+        let v1Root: [String: Any] = [
+            "schema_version": 1,
+            "instances": [v1Instance],
+            "settings": settingsJSON
+        ]
+        let fileURL = tempDir.appendingPathComponent("instances.json")
+        try JSONSerialization.data(withJSONObject: v1Root).write(to: fileURL)
+
+        let (loaded, _, _) = await service.loadInstances()
+        let kimi = try XCTUnwrap(loaded.first)
+        XCTAssertEqual(kimi.metrics.first?.window, "5h")
+        XCTAssertFalse(kimi.metrics.contains { $0.key == KimiSupplier.legacyWeeklyMetricKey })
+
+        let diskContainer = try JSONDecoder().decode(
+            InstancesContainer.self,
+            from: Data(contentsOf: fileURL)
+        )
+        XCTAssertEqual(diskContainer.schemaVersion, 2)
+    }
+
     // MARK: - Helpers
 
     /// Build a minimal but valid Instance using the current public API.

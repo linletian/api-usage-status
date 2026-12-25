@@ -209,10 +209,16 @@ struct UsageCardView: View {
     }
 
     /// Single-metric cards render via `quotaContent` instead of `metricRow`, so
-    /// they must still honor `isUnlimited` here (e.g. monthly-only Kimi slot when
-    /// `limit_month_total` is absent) — otherwise card shows 0% while menu bar shows ∞.
+    /// non-weekly metrics still honor `isUnlimited` here (e.g. monthly-only Kimi
+    /// when `limit_month_total` is absent) — otherwise card shows 0% while menu
+    /// bar shows ∞. Weekly snapshots are excluded because `weeklySection` below
+    /// already renders their weekly bar (drawing both would duplicate glow bars
+    /// and mislabel MiniMax weekly as "5h").
     var showsUnlimitedQuotaBar: Bool {
-        slot.metricSnapshots.count <= 1 && slot.metricSnapshots.first?.isUnlimited == true
+        slot.metricSnapshots.count <= 1
+            && slot.weekly == nil
+            && slot.metricSnapshots.first?.window != "weekly"
+            && slot.metricSnapshots.first?.isUnlimited == true
     }
 
     @ViewBuilder

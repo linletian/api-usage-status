@@ -429,4 +429,77 @@ final class UsageCardViewTests: XCTestCase {
         )
         XCTAssertFalse(cardView(slot: multiSlot).showsUnlimitedQuotaBar)
     }
+
+    /// Round-2 review: weekly-only unlimited snapshot (MiniMax weekly with
+    /// `weekly_status != 1`) has non-nil `slot.weekly`. It must NOT also trigger
+    /// the top `showsUnlimitedQuotaBar` glow bar — otherwise `quotaContent` draws
+    /// a mislabeled "5h ∞ unlimited" bar on top of `weeklySection`'s "Weekly ∞ unlimited".
+    func testMiniMaxWeeklyOnlyUnlimitedFromMapperDoesNotDuplicateGlowBar() async {
+        let service = RefreshService(
+            persistenceService: PersistenceService(keychainService: KeychainService()),
+            appState: AppState()
+        )
+        let instance = Instance(
+            uuid: "minimax-weekly-only",
+            provider: Provider.minimax.rawValue,
+            dimension: "general:weekly_percent",
+            metrics: [MetricConfig(key: "general:weekly_percent", group: "general", window: "weekly")],
+            displayName: "MiniMax", shortName: "MXW",
+            apiKeyRef: "m", enabled: true, sortOrder: 0,
+            thresholds: .quota(warningPercent: 80, criticalPercent: 95)
+        )
+        // MiniMax parser shape for unlimited weekly: weekly_status != 1, percent 0.
+        let response = SupplierResponse(
+            rawData: [
+                "general:weekly_percent": "0.0",
+                "general:weekly_status": "3",
+                "general:weekly_remaining": "100.0"
+            ],
+            currency: nil, isAvailable: true
+        )
+        let slot = await service.mapInstanceToSlotData(instance: instance, response: response)
+        XCTAssertEqual(slot.metricSnapshots.count, 1)
+        XCTAssertEqual(slot.metricSnapshots.first?.window, "weekly")
+        XCTAssertTrue(slot.metricSnapshots.first?.isUnlimited ?? false,
+                      "Precondition: weekly_status=3 maps to isUnlimited=true")
+        XCTAssertEqual(slot.weekly?.isUnlimited, true,
+                       "Precondition: slot.weekly is non-nil and unlimited -> weeklySection renders the glow bar")
+
+        let view = cardView(slot: slot)
+        XCTAssertFalse(view.showsUnlimitedQuotaBar,
+                       "Weekly-only slot must not trigger top unlimited bar (would duplicate weeklySection glow bar)")
+    }
+
+    func testWeeklyOnlySnapshotVariantsNeverUseTopUnlimitedBarWhileMonthlyStillDoes() {
+        for isUnlimited in [true, false] {
+            let weekly = MetricSnapshot(
+                key: "general:weekly_percent", group: "general", window: "weekly",
+                percent: isUnlimited ? 0 : 40, displayUsage: "0", displayLimit: "",
+                cycleRemainingSeconds: 3600, colorState: .normal,
+                configIndex: 1, displayInMenuBar: true, isUnlimited: isUnlimited, shortName: nil
+            )
+            let slot = SlotViewData(
+                uuid: "mm-weekly-\(isUnlimited)", displayName: "MiniMax", shortName: "MX",
+                sortOrder: 0, colorState: .normal, provider: Provider.minimax.rawValue,
+                metricSnapshots: [weekly]
+            )
+            XCTAssertNotNil(slot.weekly)
+            XCTAssertFalse(cardView(slot: slot).showsUnlimitedQuotaBar)
+        }
+
+        // Non-weekly unlimited single metric (e.g. Kimi monthly) still uses it.
+        let monthlyUnlimited = MetricSnapshot(
+            key: "kimi:monthly", group: "kimi", window: "monthly",
+            percent: 0, displayUsage: "0", displayLimit: "",
+            cycleRemainingSeconds: nil, colorState: .normal,
+            configIndex: 1, displayInMenuBar: true, isUnlimited: true, shortName: nil
+        )
+        let mSlot = SlotViewData(
+            uuid: "kimi-m-untouched", displayName: "Kimi", shortName: "KM",
+            sortOrder: 0, colorState: .normal, provider: Provider.kimi.rawValue,
+            metricSnapshots: [monthlyUnlimited]
+        )
+        XCTAssertNil(mSlot.weekly)
+        XCTAssertTrue(cardView(slot: mSlot).showsUnlimitedQuotaBar)
+    }
 }

@@ -163,7 +163,7 @@ RefreshService
         - displayUsage/displayLimit：Kimi 非 Copilot 分支，displayLimit = ""（只显示百分比）
    ↓ MetricSnapshot 列表（5h 和/或 monthly） → SlotViewData
    ↓ UsageCardView
-        - 单指标（metricSnapshots.count <= 1）：quotaContent；showsUnlimitedQuotaBar（isUnlimited==true）时渲染 "∞ unlimited" + FlowingGlowBar（与多指标 metricRow 一致），否则画百分比进度条；标签取 quotaWindowLabel（Kimi 按 window 返回 "5h"/"Monthly"）
+        - 单指标（metricSnapshots.count <= 1）：quotaContent；showsUnlimitedQuotaBar（非 weekly、slot.weekly==nil 且 isUnlimited==true）时渲染 "∞ unlimited" + FlowingGlowBar（与多指标 metricRow 一致），否则画百分比进度条；标签取 quotaWindowLabel（Kimi 按 window 返回 "5h"/"Monthly"）。weekly 指标不走此分支，统一由下方 weeklySection 渲染，防止双 glow bar
         - 多指标（>1）：flatMetricContent（非 MiniMax 不分组），metricLabel 显示 "5h"/"Monthly"，
           排序按 windowSortOrder（5h 在前，monthly 在后），isUnlimited 行显示 "∞ unlimited" + FlowingGlowBar
    ↓ MenuBarIconRenderer.expandToMetricSlots（每个 displayInMenuBar 的 snapshot 一个独立槽位，isUnlimited 显示 ∞）
@@ -228,6 +228,7 @@ RefreshService
 PR #27 评审修复补充覆盖：
 - `KimiResponseParserTests`：`used_ratio` / `detail.used` / `detail.limit` 为 JSON `true`/`false` 时均抛 `parsingError`（不会解析成 100%/0%，也不会回退 `limits`）；`diagnosticSummary` 对布尔值输出 `non_num` 而非 `ratio=1`；契约键固定为 `kimi:monthly:remaining`（断言该键存在且旧的下划线误写形式为 nil）
 - `UsageCardViewTests`：经真实 parser + `RefreshService.mapInstanceToSlotData` 验证 monthly-only 且 `limit_month_total` 缺失时 `UsageCardView.showsUnlimitedQuotaBar == true`（走 `∞ unlimited` + `FlowingGlowBar` 分支，标签 `"Monthly"`），与菜单栏 `∞` 一致；有限 monthly / 仅 5h / 多指标场景不触发该单指标分支
+- 第二轮评审补充：weekly-only 快照（含真实 mapper 映射 MiniMax `weekly_status=3` 无限套餐场景与 `isUnlimited=true/false` 纯分支断言）在 `slot.weekly != nil` 时 `showsUnlimitedQuotaBar == false`，glow bar 只由下方 `weeklySection` 绘制一次（不会出现顶部误标 `5h` 的第二条 glow bar），同时确认非 weekly 的 monthly-only 未跟踪仍为 true
 
 ---
 

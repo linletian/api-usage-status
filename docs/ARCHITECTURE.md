@@ -130,6 +130,7 @@
 - `AppDelegate`（NSApplicationDelegate）：设置 `NSStatusItem`，创建 `MenuBarController`
 - 注册 `SMAppService` 以支持开机自启
 - 请求通知权限
+- **单元测试宿主隔离**：`applicationDidFinishLaunching` 开头检查 `AppDelegate.shouldSkipRuntimeInitForTests()`（环境含 `XCTestConfigurationFilePath` 或已加载 `XCTestCase` 类）时直接返回，不初始化菜单栏项、Keychain 预热、通知代理/权限请求、`OpenCodeWorkspaceResolver.prewarm()` 子进程、`proxy.initialize()` 自动刷新或开机自启注册。这样 `TEST_HOST` 跑测试时只是空壳宿主进程，不会读取真实 Keychain（避免无签名测试二进制触发 SecurityAgent 密码弹窗卡死套件）、不读写用户真实 `instances.json`、不发真实刷新网络请求、不启动 `grep` 子进程；正常用户启动时判断为 `false`，启动流程完全不变。
 
 ### 2.2 菜单栏控制器（`MenuBarController.swift`）
 
@@ -291,9 +292,9 @@ enum MetricCycleEndPolicy: Equatable {
 
 - `MiniMaxSupplier`：实现 `Supplier`。一次 HTTP 调用 `GET /v1/token_plan/remains` 返回 Token Plan 用量数据。响应格式见 PRD 附录 B。`MiniMaxResponseParser` 作为适配层，将 API 响应字段映射为内部维度标识符（每个 `model_name` 作为独立维度）。
 - `DeepSeekSupplier`：实现 `Supplier`。一次 HTTP 调用 `GET /user/balance` 返回余额信息。响应格式已在 PRD 附录 A 中明确定义。
-- `KimiSupplier`：实现 `Supplier`。一次 HTTP 调用 `GET https://api.kimi.com/coding/v1/usages`（Kimi Code Console API Key，Bearer）返回会员套餐用量。`KimiResponseParser` 将响应映射为固定 group `kimi` 的双窗口 rawData（5h 滚动限流窗口 + 周订阅配额），键契约与 MiniMax 对齐，`RefreshService` / UI 零改动复用。5h `resetTime` 缺失或不可解析时，parser 写入 `kimi:end_time = "0"` 并在 `metricCycleEndPolicies["kimi"]` 声明 `.retainPreviousIfResponseMissing`，由通用 mapper 在 cycle-start previous slot 仍有未过期结束时间时仅继承时间字段。weekly 失败/异常不会触发该策略。该端点未在公开 API 文档中列出，数据契约与风险详见 `docs/provider-interfaces/kimi.md`。
+- `KimiSupplier`：实现 `Supplier`。一次 HTTP 调用 `GET https://api.kimi.com/coding/v1/usages`（Kimi Code Console API Key，Bearer）返回会员套餐用量。自 2026-12-25 起 Kimi 官方已取消周限额，`KimiResponseParser` 映射固定 group `kimi` 的两个可选窗口：5h 滚动限流（`key = "kimi"`，优先 `usages.limit_5h.used_ratio` / `reset_time`，`limit_5h` 块缺失时回退 `limits[]` 300 分钟 `detail`）与月度共享额度（`key = "kimi:monthly"`，取 `usages.limit_month_total.used_ratio` / `reset_time`）。遗留顶层 `usage` 块被完全忽略。`metricCycleEndPolicies` 按完整 `MetricConfig.key` 独立声明：5h 最终无有效结束时间（或 5h 块全缺）时声明在 `"kimi"`；月度 `reset_time` 无效或 `limit_month_total` 整块缺失时声明在 `"kimi:monthly"`（后者同时写 `kimi:monthly:unlimited = "true"`），两窗口 policy 互不污染。`KimiSupplier` 还提供纯静态 `metricOptions` 与 `sanitizedMetrics`（存量 weekly 清洗规则）及日志白名单摘要 `diagnosticSummary`（见 §10.3）。该端点未在公开 API 文档中列出，数据契约与风险详见 `docs/provider-interfaces/kimi.md`。
 
-**供应商特定逻辑的归属**：任何针对单个供应商的 `cycleEndTime` 回退、状态解释、字段映射都集中在 `Supplier`/`Parser` 层。`AppState` 与 `RefreshService` 通用执行路径只识别 `MetricConfig.key` 与 `MetricCycleEndPolicy` 枚举，不出现 `Provider.xxx` 字面判断。
+**供应商特定逻辑的归属**：任何针对单个供应商的 `cycleEndTime` 回退、状态解释、字段映射都集中在 `Supplier`/`Parser` 层。`RefreshService` 通用 mapper 只识别 `MetricConfig.key`、`<key>:end_time`、`<key>:unlimited` 与 `MetricCycleEndPolicy` 枚举（`isUnlimited` 解析规则：`window == "weekly"` 且 `group != nil` 时读 `<group>:weekly_status`，其余 metric 统一读 `<key>:unlimited == "true"`，缺键为 `false`）。卡片层在单指标路径（非 weekly 且 `slot.weekly == nil` 时由 `UsageCardView.showsUnlimitedQuotaBar` 驱动 `quotaContent`）与多指标路径（`metricRow`）根据 `MetricSnapshot.isUnlimited` 渲染 `∞ unlimited` + `FlowingGlowBar`，因此 monthly-only 未跟踪时卡片与菜单栏 `∞` 一致；`weekly` 指标排除在外，因为其 glow bar 统一由下方 `weeklySection` 渲染，避免 weekly-only 出现双 glow bar 或 MiniMax 顶部误标 `5h`。
 
 **`RefreshService.mapInstanceToSlotData` 的 fallback 行为（provider-agnostic）**：
 
@@ -314,6 +315,7 @@ enum MetricCycleEndPolicy: Equatable {
 - Keychain — API Key 的读写删除
 - 提供原子保存操作（写入临时文件 → 重命名）
 - 处理实例删除清理（JSON + Keychain）
+- **加载时供应商废弃指标清洗**：`loadInstances()` 解码 `Instance` 后（含当前 schema、低版本迁移与 v1 迁移路径）对 `provider == "kimi"` 的实例调用 `KimiSupplier.sanitizedMetrics` 幂等移除已废弃的 weekly 指标（只删 weekly，保留其余 metric 顺序与短名；非空删到空时兜底默认 5h；原本 `metrics` 为空数组则保持空以保留手动暂停语义）。仅当内容发生变化时才原子回写 `instances.json`（已干净的文件二次加载不重写），不改变 `schema_version`（保持 2），不影响 MiniMax / OpenCode 的 weekly 指标。因此 `AppStateProxy.initialize()` 与 `SettingsViewModel.load()` 拿到的是同一清洗后基线。`PersistenceService` 支持可选注入 `directory` 参数供测试隔离使用（默认仍为 Application Support）；`PersistenceServiceTests` 的持久化读写测试与 `SettingsViewModelTrackingToggleTests` 均注入每次独立的临时目录（修复了后者原本 `tearDown` 删除真实 `instances.json` 的隐患）。另外 `AppDelegate` 的 XCTest 宿主守卫（见 §2.1）保证 `TEST_HOST` 启动时不会走默认 `loadInstances()` 触碰真实配置。
 
 ### 2.10 Keychain 服务（`KeychainService.swift`）
 
@@ -420,7 +422,7 @@ view 层始终调 `cachedWorkspaceID()`；缓存为空时 `UsageCardView.provide
     ▼
 AppDelegate.applicationDidFinishLaunching()
     │
-    ├──▶ PersistenceService.loadInstances() ──▶ 读取 instances.json
+    ├──▶ PersistenceService.loadInstances() ──▶ 读取 instances.json（幂等清理 Kimi 废弃 weekly 指标，有变更则原子回写）
     │         │
     │         ▼
     │    AppState.setInstances(...)
@@ -525,11 +527,14 @@ RefreshService.performRefresh(targetUUID: String?)
           │     行为更内聚。Copilot 的 `<model>:end_time` 来自 `quota_reset_date_utc`
           │     解析（支持毫秒精度 ISO 8601），缺失时回退到 `nextMonthlyResetMs()`
           │     （下月首日 UTC 零点），保证倒计时始终有值。**Kimi 5h 的 end time
-          │     在 parser 写出 `"0"` 或 `limits/detail` 缺失时，mapper 还会按
-          │     声明的 `.retainPreviousIfResponseMissing` 策略继承 cycle-start
-          │     previous slot 中未过期的旧 end time**；只有 time 字段被复用，
-          │     percent / color / weekly 等仍使用本次响应。其余供应商字段缺失
-          │     则该行隐藏
+          │     在 parser 写出 `"0"`（`usages.limit_5h.reset_time` 与回退
+          │     `limits/detail.resetTime` 均无效或块缺失）时，mapper 按
+          │     `metricCycleEndPolicies["kimi"]` 声明的 `.retainPreviousIfResponseMissing`
+          │     策略继承 cycle-start previous slot 中未过期的旧 end time；Kimi monthly
+          │     同理按 `metricCycleEndPolicies["kimi:monthly"]`（`limit_month_total`
+          │     缺失或 `reset_time` 无效时声明）独立继承同 metric 旧时间**；只有 time
+          │     字段被复用，percent / colorState / isUnlimited 等仍使用本次响应。
+          │     其余供应商字段缺失则该行隐藏
           │
           ├──▶ [targetUUID == nil 时] MiniMax auto-discover：把响应中
           │     新发现的 model_name 加为 5h + weekly 两个 MetricConfig，
@@ -1451,7 +1456,7 @@ logger.info("刷新周期完成：4 个实例已更新，0 个错误")
 - `.error`：可恢复的错误（网络故障、API 错误）
 - `.fault`：不可恢复的错误（数据损坏、Keychain 故障）
 
-API Key 和敏感值以 `privacy: .private` 记录，防止出现在控制台日志中。
+API Key 和敏感值以 `privacy: .private` 记录（`AppLogger` 的 `debug`/`info`/`warning`/`error`/`fault` 字符串插值默认即 `.private`），防止出现在普通 `log show` 输出中。显式标注 `privacy: .public` 仅限确认不含凭证与账号标识的固定字段或白名单摘要，**禁止将原始响应 body 直接标 `.public`**：Kimi `/usages` 的 `booster_wallet` 含真实 `userId` 与钱包 ID，因此 `KimiSupplier` 解析失败时只输出 `KimiResponseParser.diagnosticSummary`（纯数值与固定标签白名单摘要，字段名 `body_summary=`），非 2xx 响应 body 由 `NetworkClient` 默认以 `.private` 记录（`Endpoint.exposesFailureBodyInLog` 默认 `false`，目前仅 OpenCode Go 的 `{type,error}` 错误体 opt-in）。贴公开 issue 时禁止粘贴历史旧版本产生的未脱敏 `body=` 原文。
 
 ### 10.4 启动弹性
 
@@ -1641,10 +1646,10 @@ APIUsageStatus/
 │   │   ├── SupplierRegistry.swift        # 可用供应商注册表
 │   │   ├── MiniMaxSupplier.swift         # MiniMax /v1/token_plan/remains
 │   │   ├── DeepSeekSupplier.swift        # DeepSeek /user/balance
-│   │   ├── KimiSupplier.swift            # Kimi /coding/v1/usages（会员套餐用量）
+│   │   ├── KimiSupplier.swift            # Kimi /coding/v1/usages（会员 5h + 月度共享额度；存量清洗与脱敏摘要）
 │   │   ├── MiniMaxResponseParser.swift   # API 响应 → 内部维度标识符映射（每个 model_name 独立维度）
 │   │   ├── DeepSeekResponseParser.swift  # 解析原始 JSON → 余额信息
-│   │   └── KimiResponseParser.swift      # 双窗口（5h 滚动 + 周配额）→ 固定 group `kimi` rawData
+│   │   └── KimiResponseParser.swift      # 5h（limit_5h/limits 回退）+ 月度共享额度（limit_month_total）→ group `kimi` rawData
 │   │
 │   ├── Balance/
 │   │   ├── BalanceCalculator.swift       # 日用量计算、平均值、历史

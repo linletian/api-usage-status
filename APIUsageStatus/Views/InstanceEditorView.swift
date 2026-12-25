@@ -333,16 +333,11 @@ struct InstanceEditorView: View {
 
     // MARK: - Kimi Metrics
 
-    /// Kimi For Coding exposes exactly two fixed windows — a 5-hour rolling
-    /// rate window and the weekly subscription quota — both under the single
-    /// group "kimi". Mirrors the OpenCode toggle list, but the metric keys
-    /// differ from the window labels (they follow the parser's rawData
-    /// contract), so the options carry explicit keys.
+    /// Kimi For Coding exposes a 5-hour rolling rate window and a monthly shared
+    /// quota window (official weekly limit removed). Both share group "kimi";
+    /// keys follow `KimiSupplier.metricOptions` / parser rawData contract.
     private var kimiMetricOptions: [MetricConfig] {
-        [
-            MetricConfig(key: "kimi", group: "kimi", window: "5h", displayInMenuBar: true),
-            MetricConfig(key: "kimi:weekly_percent", group: "kimi", window: "weekly", displayInMenuBar: true)
-        ]
+        KimiSupplier.metricOptions
     }
 
     private func kimiMetricIsSelected(_ window: String) -> Bool {
@@ -361,7 +356,7 @@ struct InstanceEditorView: View {
     private func kimiWindowDisplayName(_ window: String) -> String {
         switch window {
         case "5h": return "5-Hour Window"
-        case "weekly": return "Weekly Window"
+        case "monthly": return "Monthly Window"
         default: return window
         }
     }
@@ -868,7 +863,10 @@ struct InstanceEditorView: View {
         hasUserTouchedMetrics = false
         if let instance = existingInstance {
             provider = Provider(rawValue: instance.provider) ?? .minimax
-            selectedMetrics = instance.metrics.filter { !$0.key.isEmpty }
+            let nonEmptyMetrics = instance.metrics.filter { !$0.key.isEmpty }
+            selectedMetrics = provider == .kimi
+                ? KimiSupplier.sanitizedMetrics(nonEmptyMetrics)
+                : nonEmptyMetrics
             displayName = instance.displayName
             shortName = instance.shortName
             currency = instance.currency ?? "CNY"
@@ -889,11 +887,14 @@ struct InstanceEditorView: View {
             apiKeyRef = UUID().uuidString
         }
 
+        let finalMetrics = provider == .kimi
+            ? KimiSupplier.sanitizedMetrics(selectedMetrics)
+            : selectedMetrics
         return Instance(
             uuid: existingInstance?.uuid ?? UUID().uuidString,
             provider: provider.rawValue,
             dimension: "",
-            metrics: selectedMetrics,
+            metrics: finalMetrics,
             displayName: displayName,
             shortName: shortName,
             apiKeyRef: apiKeyRef,

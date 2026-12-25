@@ -17,10 +17,18 @@ actor PersistenceService {
     private let logger = AppLogger(category: "persistence")
     private let fileManager = FileManager.default
 
-    /// The Application Support directory within the sandbox container
+    private let customDirectoryURL: URL?
+
+    /// The Application Support directory within the sandbox container (or the
+    /// injected `directory` in tests so real user data is never touched).
     var applicationSupportDirectory: URL {
-        let urls = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask)
-        let appSupport = urls[0].appendingPathComponent("APIUsageStatus", isDirectory: true)
+        let appSupport: URL
+        if let customDirectoryURL {
+            appSupport = customDirectoryURL
+        } else {
+            let urls = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask)
+            appSupport = urls[0].appendingPathComponent("APIUsageStatus", isDirectory: true)
+        }
 
         // Ensure directory exists
         if !fileManager.fileExists(atPath: appSupport.path) {
@@ -34,8 +42,9 @@ actor PersistenceService {
         applicationSupportDirectory.appendingPathComponent("instances.json")
     }
 
-    init(keychainService: KeychainService) {
+    init(keychainService: KeychainService, directory: URL? = nil) {
         self.keychainService = keychainService
+        self.customDirectoryURL = directory
     }
 
     // MARK: - Instances (load / save)
@@ -52,21 +61,56 @@ actor PersistenceService {
             let data = try Data(contentsOf: url)
 
             if let container = try? JSONDecoder().decode(InstancesContainer.self, from: data) {
+                let (sanitizedInstances, didSanitize) = sanitizeLegacyMetrics(container.instances)
                 if container.needsMigration {
                     logger.info("instances.json schemaVersion=\(container.schemaVersion) < \(InstancesContainer.currentSchemaVersion); auto-migrating...")
-                    try? saveInstances(container.instances, settings: container.settings)
-                    return (container.instances, container.settings, false)
+                    try? saveInstances(sanitizedInstances, settings: container.settings)
+                    return (sanitizedInstances, container.settings, false)
                 }
-                logger.info("Loaded \(container.instances.count) instances from disk (schemaVersion=\(container.schemaVersion))")
-                return (container.instances, container.settings, false)
+                if didSanitize {
+                    do {
+                        try saveInstances(sanitizedInstances, settings: container.settings)
+                        logger.info("Removed legacy Kimi weekly metrics from persisted instances")
+                    } catch {
+                        logger.error("Failed to persist sanitized instances.json: \(error.localizedDescription)")
+                    }
+                }
+                logger.info("Loaded \(sanitizedInstances.count) instances from disk (schemaVersion=\(container.schemaVersion))")
+                return (sanitizedInstances, container.settings, false)
             }
 
             let (instances, settings) = try decodeAndMigrateV1(data)
-            return (instances, settings, false)
+            let (sanitizedInstances, didSanitize) = sanitizeLegacyMetrics(instances)
+            if didSanitize {
+                do {
+                    try saveInstances(sanitizedInstances, settings: settings)
+                    logger.info("Removed legacy Kimi weekly metrics after v1 migration")
+                } catch {
+                    logger.error("Failed to persist sanitized instances.json after v1 migration: \(error.localizedDescription)")
+                }
+            }
+            return (sanitizedInstances, settings, false)
         } catch {
             logger.fault("Failed to load instances.json: \(error.localizedDescription)")
             return ([], .default, false)
         }
+    }
+
+    /// Provider-scoped cleanup of retired metric entries that do not change the
+    /// JSON shape (so `schema_version` stays unchanged). Currently removes Kimi
+    /// weekly metrics which the supplier no longer produces.
+    private func sanitizeLegacyMetrics(_ instances: [Instance]) -> ([Instance], Bool) {
+        var changed = false
+        let mapped = instances.map { instance -> Instance in
+            guard instance.provider == Provider.kimi.rawValue else { return instance }
+            let cleaned = KimiSupplier.sanitizedMetrics(instance.metrics)
+            guard cleaned != instance.metrics else { return instance }
+            changed = true
+            var copy = instance
+            copy.metrics = cleaned
+            return copy
+        }
+        return (mapped, changed)
     }
 
     func saveInstances(_ instances: [Instance], settings: GlobalSettings) throws {

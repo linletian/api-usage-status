@@ -179,7 +179,7 @@ struct UsageCardView: View {
     /// Per-window label, e.g. "5h" / "Weekly" / "Monthly". Single-window
     /// providers (Copilot, MiniMax) hardcode their label; OpenCode picks
     /// from three window names based on `slot.dimension`.
-    private var quotaWindowLabel: String {
+    var quotaWindowLabel: String {
         switch slot.provider {
         case Provider.githubCopilot.rawValue: return "Monthly"
         case Provider.minimax.rawValue: return "5h"
@@ -189,6 +189,12 @@ struct UsageCardView: View {
             case "weekly": return "Weekly"
             case "monthly": return "Monthly"
             default:       return ""
+            }
+        case Provider.kimi.rawValue:
+            switch slot.metricSnapshots.first?.window {
+            case "5h":      return "5h"
+            case "monthly": return "Monthly"
+            default:        return ""
             }
         default: return ""
         }
@@ -202,6 +208,19 @@ struct UsageCardView: View {
         }
     }
 
+    /// Single-metric cards render via `quotaContent` instead of `metricRow`, so
+    /// non-weekly metrics still honor `isUnlimited` here (e.g. monthly-only Kimi
+    /// when `limit_month_total` is absent) — otherwise card shows 0% while menu
+    /// bar shows ∞. Weekly snapshots are excluded because `weeklySection` below
+    /// already renders their weekly bar (drawing both would duplicate glow bars
+    /// and mislabel MiniMax weekly as "5h").
+    var showsUnlimitedQuotaBar: Bool {
+        slot.metricSnapshots.count <= 1
+            && slot.weekly == nil
+            && slot.metricSnapshots.first?.window != "weekly"
+            && slot.metricSnapshots.first?.isUnlimited == true
+    }
+
     @ViewBuilder
     private func quotaContent(
         percent: Double,
@@ -211,11 +230,27 @@ struct UsageCardView: View {
         cycleEndTime: Date?
     ) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            // All quota-type providers use text-above-bar to match the
-            // Weekly section layout. Balance-type instances have their
-            // own layout and don't go through this path.
-            quotaSummaryRow(usageValue: usageValue, limitValue: limitValue, percent: percent)
-            quotaProgressBar(percent: percent, height: 4)
+            if showsUnlimitedQuotaBar {
+                HStack(spacing: 4) {
+                    if !quotaWindowLabel.isEmpty {
+                        Text(quotaWindowLabel)
+                            .font(.system(size: 9))
+                            .foregroundColor(.textSecondary)
+                    }
+                    Spacer()
+                    Text("∞ unlimited")
+                        .font(.system(size: 9, weight: .medium, design: .monospaced))
+                        .foregroundColor(.textSecondary)
+                }
+                FlowingGlowBar()
+                    .frame(height: 4)
+            } else {
+                // All quota-type providers use text-above-bar to match the
+                // Weekly section layout. Balance-type instances have their
+                // own layout and don't go through this path.
+                quotaSummaryRow(usageValue: usageValue, limitValue: limitValue, percent: percent)
+                quotaProgressBar(percent: percent, height: 4)
+            }
 
             // Countdown row: "Xh Ym remaining" (until the quota window
             // resets) on the right. The "Next refresh" countdown is a

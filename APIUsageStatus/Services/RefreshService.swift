@@ -850,20 +850,17 @@ actor RefreshService {
 
                 let colorState = determineColorState(percent: percent, thresholds: instance.thresholds)
 
-                // Unlimited-plan detection for weekly windows.
-                // MiniMax: current_weekly_status != 1 means the plan
-                // does not enforce a weekly limit (e.g. legacy / grandfathered
-                // plans). The UI renders a flowing glow bar instead of a
-                // progress bar.
+                // Unlimited detection (provider-neutral):
+                // Weekly windows with a group read <group>:weekly_status (MiniMax).
+                // Other metrics read <key>:unlimited (Copilot, Kimi monthly) —
+                // absent key defaults to false.
                 let isUnlimited: Bool
                 if metricConfig.window == "weekly", let group = metricConfig.group {
                     let statusKey = "\(group):weekly_status"
                     let statusString = response.value(forDimension: statusKey) ?? "1"
                     isUnlimited = Int(statusString) != 1
-                } else if instance.provider == Provider.githubCopilot.rawValue {
-                    isUnlimited = response.value(forDimension: "\(key):unlimited") == "true"
                 } else {
-                    isUnlimited = false
+                    isUnlimited = response.value(forDimension: "\(key):unlimited") == "true"
                 }
 
                 metricSnapshots.append(MetricSnapshot(

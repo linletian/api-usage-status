@@ -12,7 +12,7 @@
 | DeepSeek | 充值/赠送/总余额、货币单位；峰谷时段指示（北京时间 09:00–12:00、14:00–18:00） | `api.deepseek.com/user/balance` |
 | GitHub Copilot | 月度 `premium_interactions` 剩余百分比 | `api.github.com/copilot_internal/user` |
 | OpenCode Go | 5h / weekly / monthly 窗口用量百分比（服务端记账，仅套餐内用量） | `opencode.ai/zen/go/v1/usage`（Zen API Key） |
-| Kimi | 5h 滚动限流窗口 + 周订阅配额百分比 | `api.kimi.com/coding/v1/usages` |
+| Kimi | 5h 滚动限流窗口 + 月度共享额度百分比（无周限额） | `api.kimi.com/coding/v1/usages` |
 
 功能：菜单栏双行堆叠图标（每启用 metric 一个槽位）、点击弹出用量面板、阈值告警系统通知、余额历史追踪（周/月/近7天/近30天日均）、Deep-Link 到各供应商 Web 控制台。
 
@@ -27,6 +27,7 @@
 - `docs/ARCHITECTURE.md` — 权威架构文档（ADR-001），含模块拆解、数据流图、并发模型、Keychain/网络层设计
 - `docs/PRD.md`、`docs/DEVELOPMENT_PLAN.md` — 产品需求与开发计划
 - `docs/provider-interfaces/` — 各供应商 API 数据契约（minimax / deepseek / copilot / kimi / opencode_go）
+- `docs/plans/<issue-slug>/` — 按 issue 组织的修订计划与设计文档（实施前的方案、迁移与验收计划）
 - `.omo/plans/*.md` — 历史重构记录（见 §7 工作原则）
 
 ## 3. 代码组织与架构
@@ -139,6 +140,8 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
 ```
 
 > `CODE_SIGNING_ALLOWED=NO` 是必须的：工程无 `DEVELOPMENT_TEAM`，test bundle 会被 ad-hoc 签名，macOS 拒绝 dlopen（`mapped file has no Team ID`），测试在加载阶段就失败。
+>
+> **测试宿主与 iCloud Documents 环境注意（2026-12-25）**：`AppDelegate.applicationDidFinishLaunching` 在检测到 XCTest 宿主时直接返回（`AppDelegate.shouldSkipRuntimeInitForTests`），不会启动菜单栏、真实 Keychain 读取/预热、通知权限请求、`grep` 子进程或自动刷新；`PersistenceService` 支持注入 `directory:` 参数，读写持久化文件的测试均注入独立临时目录。若 worktree 放在 **iCloud 同步的 `~/Documents`** 下，无签名测试宿主（独立 bundle 身份）读取 `ReferenceImages/*.png` 可能卡在内核 `open()`（本机 CloudDocs 环境实测，与代码改动无关）——此时把源码复制到非 iCloud 路径（如 `/tmp/verify-src`）用独立 DerivedData 跑全量 `xcodebuild test` 即可通过。
 
 **测试策略**：
 
@@ -178,7 +181,8 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
 - **API Key**：仅存 Keychain，绝不写入磁盘明文、`UserDefaults` 或日志
 - **网络**：仅 HTTPS 访问各供应商已知 API 端点，不外传用户数据
 - **App Sandbox 已禁用**：唯一原因是 `OpenCodeWorkspaceResolver` 需 shell 出 `/usr/bin/grep` 扫描 `~/.local/share/opencode/log/` 恢复 workspace ID（「See details」深链）。用量查询本身已走官方 HTTP API（`opencode.ai/zen/go/v1/usage`），无任何本地子进程依赖。改动时不得扩大子进程调用范围
-- **日志**：os.Logger，生产环境敏感信息自动脱敏
+- **日志**：os.Logger，字符串插值默认 `privacy: .private`；显式标 `.public` 仅限确认无密钥/账号标识的字段（禁止直接 `.public` 输出原始响应 body——Kimi `/usages` 的 `booster_wallet` 含 `userId`/钱包 ID）
+- **文档 / 计划 / 测试 fixture 脱敏**：`docs/`、`docs/plans/`、README、`AGENTS.md`、commit message 与测试 JSON 中禁止出现真实 API Key、OAuth access/refresh token（JWT）、Cookie、完整 `Authorization` 头、私钥；实机响应示例与贴出的排查日志必须省略或脱敏 `userId`、`businessId`、`walletId`、`subscriptionId`（非全零真实值）、邮箱、手机号、`device_id` 等账号标识（值统一写 `"..."` 或整字段省略），不得指引用户把含账号标识的 `.public` `body=` 日志原样贴到公开 issue
 - **ad-hoc 签名**下 Keychain 正常工作，无需付费开发者账号
 
 ## 9. 其他注意事项

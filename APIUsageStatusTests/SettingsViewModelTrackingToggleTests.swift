@@ -7,10 +7,9 @@ import XCTest
 /// runtime state in sync with the user's intent.
 ///
 /// All tests run on `@MainActor` because the view model is main-actor
-/// isolated. `SettingsViewModel.save()` writes to the real Application
-/// Support directory; each test that triggers `save` cleans up the
-/// `instances.json` it produced in `tearDown` so the user's own data
-/// is never clobbered.
+/// isolated. All `PersistenceService` I/O is redirected to a per-test
+/// temporary `directory` so `save()` / `load()` / `deleteInstance` never
+/// read, overwrite or delete the user's real Application Support files.
 @MainActor
 final class SettingsViewModelTrackingToggleTests: XCTestCase {
 
@@ -19,11 +18,16 @@ final class SettingsViewModelTrackingToggleTests: XCTestCase {
     private var appState: AppState!
     private var appStateProxy: AppStateProxy!
     private var persistenceService: PersistenceService!
+    private var tempDirectoryURL: URL?
 
     override func setUp() async throws {
         try await super.setUp()
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SettingsViewModelTrackingToggleTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        tempDirectoryURL = tempDir
         let keychain = KeychainService()
-        persistenceService = PersistenceService(keychainService: keychain)
+        persistenceService = PersistenceService(keychainService: keychain, directory: tempDir)
         appState = AppState()
         let refresh = RefreshService(persistenceService: persistenceService, appState: appState)
         appStateProxy = AppStateProxy(
@@ -34,12 +38,11 @@ final class SettingsViewModelTrackingToggleTests: XCTestCase {
     }
 
     override func tearDown() async throws {
-        // Best-effort cleanup of any `instances.json` written by a
-        // save() call in this test — we never want a unit test to
-        // overwrite the user's real on-disk settings.
-        let url = await persistenceService.applicationSupportDirectory
-            .appendingPathComponent("instances.json")
-        try? FileManager.default.removeItem(at: url)
+        if let tempDirectoryURL {
+            try? FileManager.default.removeItem(at: tempDirectoryURL)
+            self.tempDirectoryURL = nil
+        }
+        persistenceService = nil
         try await super.tearDown()
     }
 

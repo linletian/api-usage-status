@@ -729,13 +729,12 @@ final class RefreshServiceMappingTests: XCTestCase {
         XCTAssertEqual(s.percent, 50.0, accuracy: 0.01)
     }
 
-    // MARK: - Copilot weekly-window fallthrough to Copilot branch
+    // MARK: - Group-less weekly fallthrough to generic <key>:unlimited branch
 
-    /// A Copilot MetricConfig with `window: "weekly"` and `group: nil` must
-    /// fall through the MiniMax-weekly branch (which requires group != nil)
-    /// and hit the Copilot `else if`, reading the `:unlimited` dimension.
-    /// This locks in the if/else-if fallthrough contract for weekly Copilot
-    /// configs that don't carry a group key.
+    /// A MetricConfig with `window: "weekly"` and `group: nil` must fall
+    /// through the group-scoped weekly_status branch and read the generic
+    /// `<key>:unlimited` dimension. This locks in the branch contract for
+    /// weekly configs that don't carry a group key.
     func testCopilotWeeklyWithoutGroupFallsThroughToCopilotBranch() async {
         let service = RefreshService(
             persistenceService: PersistenceService(keychainService: KeychainService()),
@@ -770,6 +769,37 @@ final class RefreshServiceMappingTests: XCTestCase {
         )
 
         XCTAssertEqual(result.metricSnapshots.count, 1)
+        XCTAssertEqual(result.metricSnapshots.first?.isUnlimited, true,
+                       "Weekly config without group must read <key>:unlimited")
+    }
+
+    // MARK: - Monthly <key>:unlimited mapping (issue #26)
+
+    func testMonthlyUnlimitedFlagControlsIsUnlimited() async {
+        let service = RefreshService(
+            persistenceService: PersistenceService(keychainService: KeychainService()),
+            appState: AppState()
+        )
+        let metrics = [MetricConfig(key: "kimi:monthly", group: "kimi", window: "monthly")]
+        let instance = Instance(
+            uuid: "kimi-monthly-unlimited", provider: Provider.kimi.rawValue,
+            dimension: "kimi:monthly", metrics: metrics,
+            displayName: "Kimi Monthly", shortName: "KMM",
+            apiKeyRef: "k", enabled: true, sortOrder: 0,
+            thresholds: .quota(warningPercent: 80, criticalPercent: 95)
+        )
+
+        for (flag, expected) in [(Optional("true"), true), (Optional("false"), false), (nil, false)] {
+            var raw: [String: String] = ["kimi:monthly": "0.0"]
+            if let flag { raw["kimi:monthly:unlimited"] = flag }
+            let result = await service.mapInstanceToSlotData(
+                instance: instance,
+                response: SupplierResponse(rawData: raw, currency: nil, isAvailable: true)
+            )
+            XCTAssertEqual(result.metricSnapshots.first?.isUnlimited, expected,
+                           "flag=\(String(describing: flag)) must map to isUnlimited=\(expected)")
+            XCTAssertFalse(result.metricSnapshots.first?.window == "weekly")
+        }
     }
 
     // MARK: - Metric cycle-end policy (provider-neutral inheritance)
@@ -987,7 +1017,7 @@ final class RefreshServiceMappingTests: XCTestCase {
         )
         let metrics: [MetricConfig] = [
             MetricConfig(key: "kimi", group: "kimi", window: "5h"),
-            MetricConfig(key: "kimi:weekly_percent", group: "kimi", window: "weekly"),
+            MetricConfig(key: "kimi:monthly", group: "kimi", window: "monthly"),
         ]
         let instance = Instance(
             uuid: "kimi-5", provider: Provider.kimi.rawValue,
@@ -1007,7 +1037,7 @@ final class RefreshServiceMappingTests: XCTestCase {
                 cycleEndTime: oldFiveHour
             ),
             MetricSnapshot(
-                key: "kimi:weekly_percent", group: "kimi", window: "weekly",
+                key: "kimi:monthly", group: "kimi", window: "monthly",
                 percent: 0, displayUsage: "0", displayLimit: "",
                 cycleRemainingSeconds: 86_400, colorState: .normal,
                 configIndex: 2, displayInMenuBar: true,
@@ -1023,8 +1053,8 @@ final class RefreshServiceMappingTests: XCTestCase {
         let response = SupplierResponse(
             rawData: [
                 "kimi": "30.0", "kimi:status": "1", "kimi:end_time": "0",
-                "kimi:weekly_percent": "10.0", "kimi:weekly_status": "1",
-                "kimi:weekly_remaining": "90.0", "kimi:weekly_percent:end_time": "0",
+                "kimi:monthly": "10.0", "kimi:monthly:unlimited": "false",
+                "kimi:monthly:end_time": "0",
             ],
             currency: nil, isAvailable: true,
             metricCycleEndPolicies: ["kimi": .retainPreviousIfResponseMissing]
@@ -1034,10 +1064,10 @@ final class RefreshServiceMappingTests: XCTestCase {
             previousSlot: previousSlot, now: Date()
         )
         let fiveHour = result.metricSnapshots.first { $0.key == "kimi" }
-        let weekly = result.metricSnapshots.first { $0.key == "kimi:weekly_percent" }
+        let monthly = result.metricSnapshots.first { $0.key == "kimi:monthly" }
         XCTAssertEqual(fiveHour?.cycleEndTime, oldFiveHour)
-        XCTAssertNil(weekly?.cycleEndTime,
-                     "Weekly window must not borrow the 5h cached end time")
+        XCTAssertNil(monthly?.cycleEndTime,
+                     "Monthly window must not borrow the 5h cached end time")
     }
 
     // MARK: - End-time rawData → MetricSnapshot translation
@@ -1058,7 +1088,7 @@ final class RefreshServiceMappingTests: XCTestCase {
         )
         let metrics: [MetricConfig] = [
             MetricConfig(key: "kimi", group: "kimi", window: "5h"),
-            MetricConfig(key: "kimi:weekly_percent", group: "kimi", window: "weekly"),
+            MetricConfig(key: "kimi:monthly", group: "kimi", window: "monthly"),
         ]
         let instance = Instance(
             uuid: "kimi-translate", provider: Provider.kimi.rawValue,
@@ -1067,7 +1097,7 @@ final class RefreshServiceMappingTests: XCTestCase {
             apiKeyRef: "k", enabled: true, sortOrder: 0,
             thresholds: .quota(warningPercent: 80, criticalPercent: 95)
         )
-        let validWeeklyEnd = Int64(Date().addingTimeInterval(86_400).timeIntervalSince1970 * 1000)
+        let validMonthlyEnd = Int64(Date().addingTimeInterval(86_400).timeIntervalSince1970 * 1000)
 
         let badEndTimeCases: [(label: String, value: String)] = [
             ("parser-written zero", "0"),
@@ -1081,9 +1111,8 @@ final class RefreshServiceMappingTests: XCTestCase {
                 rawData: [
                     "kimi": "12.0", "kimi:status": "1", "kimi:remaining": "88.0",
                     "kimi:end_time": endTimeValue,
-                    "kimi:weekly_percent": "30.0", "kimi:weekly_status": "1",
-                    "kimi:weekly_remaining": "70.0",
-                    "kimi:weekly_percent:end_time": String(validWeeklyEnd),
+                    "kimi:monthly": "30.0", "kimi:monthly:unlimited": "false",
+                    "kimi:monthly:end_time": String(validMonthlyEnd),
                 ],
                 currency: nil, isAvailable: true
             )
@@ -1091,10 +1120,10 @@ final class RefreshServiceMappingTests: XCTestCase {
                 instance: instance, response: response
             )
             let fiveHour = result.metricSnapshots.first { $0.key == "kimi" }
-            let weekly = result.metricSnapshots.first { $0.key == "kimi:weekly_percent" }
+            let monthly = result.metricSnapshots.first { $0.key == "kimi:monthly" }
             XCTAssertNil(fiveHour?.cycleEndTime, "5h cycleEndTime must be nil for \(label)")
             XCTAssertNil(fiveHour?.cycleRemainingSeconds, "5h cycleRemainingSeconds must mirror nil for \(label)")
-            XCTAssertNotNil(weekly?.cycleEndTime, "Weekly cycleEndTime must be unaffected by 5h rawData shape for \(label)")
+            XCTAssertNotNil(monthly?.cycleEndTime, "Monthly cycleEndTime must be unaffected by 5h rawData shape for \(label)")
         }
     }
 
@@ -1195,5 +1224,88 @@ final class RefreshServiceMappingTests: XCTestCase {
                        "End-to-end: parser's zero end_time + policy must inherit the previous unexpired end time")
         XCTAssertEqual(snapshot?.percent ?? 0, 12.0, accuracy: 0.01,
                        "End-to-end: new percent still comes from the parser's response")
+    }
+
+    /// End-to-end: parser emits `kimi:monthly:end_time = "0"` + policy keyed by
+    /// `"kimi:monthly"` when limit_month_total is missing its reset_time. The mapper
+    /// inherits only the matching monthly snapshot's unexpired end time.
+    func testKimiMonthlyRetainPolicyEndToEndInheritsMatchingSnapshot() async throws {
+        let service = RefreshService(
+            persistenceService: PersistenceService(keychainService: KeychainService()),
+            appState: AppState()
+        )
+        let metrics: [MetricConfig] = [
+            MetricConfig(key: "kimi", group: "kimi", window: "5h"),
+            MetricConfig(key: "kimi:monthly", group: "kimi", window: "monthly"),
+        ]
+        let instance = Instance(
+            uuid: "kimi-monthly-e2e", provider: Provider.kimi.rawValue,
+            dimension: "kimi", metrics: metrics,
+            displayName: "Kimi", shortName: "KM",
+            apiKeyRef: "k", enabled: true, sortOrder: 0,
+            thresholds: .quota(warningPercent: 80, criticalPercent: 95)
+        )
+        let now = Date()
+        let oldMonthlyEnd = now.addingTimeInterval(10 * 86_400)
+        let oldFiveHourEnd = now.addingTimeInterval(3_600)
+        let previousSnapshots = [
+            MetricSnapshot(
+                key: "kimi", group: "kimi", window: "5h",
+                percent: 0, displayUsage: "0", displayLimit: "",
+                cycleRemainingSeconds: 3_600, colorState: .normal,
+                configIndex: 1, displayInMenuBar: true,
+                isUnlimited: false, shortName: nil,
+                cycleEndTime: oldFiveHourEnd
+            ),
+            MetricSnapshot(
+                key: "kimi:monthly", group: "kimi", window: "monthly",
+                percent: 50, displayUsage: "50", displayLimit: "",
+                cycleRemainingSeconds: 10 * 86_400, colorState: .normal,
+                configIndex: 2, displayInMenuBar: true,
+                isUnlimited: false, shortName: nil,
+                cycleEndTime: oldMonthlyEnd
+            ),
+        ]
+        let previousSlot = SlotViewData(
+            uuid: instance.uuid, displayName: "Kimi", shortName: "KM",
+            sortOrder: 0, provider: instance.provider,
+            metricSnapshots: previousSnapshots
+        )
+
+        let rawJSON = """
+        {
+          "usages": {
+            "limit_5h": { "used_ratio": 0.2, "reset_time": "2026-12-25T10:28:22Z" },
+            "limit_month_total": { "used_ratio": 0.61 }
+          }
+        }
+        """
+        let parsed = try KimiResponseParser().parse(Data(rawJSON.utf8))
+        XCTAssertEqual(parsed.metricCycleEndPolicies["kimi:monthly"], .retainPreviousIfResponseMissing)
+
+        let result = await service.mapInstanceToSlotData(
+            instance: instance, response: parsed, previousSlot: previousSlot, now: now
+        )
+        let monthly = result.metricSnapshots.first { $0.key == "kimi:monthly" }
+        XCTAssertNotNil(monthly?.cycleEndTime, "Monthly must inherit its own unexpired previous end time")
+        XCTAssertEqual(
+            (monthly?.cycleEndTime ?? .distantPast).timeIntervalSince1970,
+            oldMonthlyEnd.timeIntervalSince1970,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(monthly?.percent ?? 0, 61.0, accuracy: 0.01)
+
+        // When previous slot lacks the monthly identity, it must NOT borrow the 5h end time.
+        let onlyFiveHourPrevious = SlotViewData(
+            uuid: instance.uuid, displayName: "Kimi", shortName: "KM",
+            sortOrder: 0, provider: instance.provider,
+            metricSnapshots: [previousSnapshots[0]]
+        )
+        let resultNoMatch = await service.mapInstanceToSlotData(
+            instance: instance, response: parsed, previousSlot: onlyFiveHourPrevious, now: now
+        )
+        let monthlyNoMatch = resultNoMatch.metricSnapshots.first { $0.key == "kimi:monthly" }
+        XCTAssertNil(monthlyNoMatch?.cycleEndTime,
+                     "Monthly must not borrow 5h cached end time when no monthly snapshot exists")
     }
 }

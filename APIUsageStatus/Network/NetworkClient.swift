@@ -40,11 +40,11 @@ actor NetworkClient {
             guard (200...299).contains(httpResponse.statusCode) else {
                 // Diagnostic logging for the failure path. The body is only
                 // logged at `privacy: .public` for endpoints that opted in
-                // via `exposesFailureBodyInLog` (currently just Kimi) —
+                // via `exposesFailureBodyInLog` (currently OpenCode Go only) —
                 // error bodies from upstream gateways can echo credential
                 // fragments or account identifiers, so every other supplier
-                // routed through this client (DeepSeek / Copilot / MiniMax)
-                // gets the body redacted. See
+                // routed through this client (DeepSeek / Copilot / MiniMax /
+                // Kimi) gets the body redacted. See
                 // `docs/kimi-api-failures-investigation.md` §9.
                 let bodyPreview = data.utf8Preview()
                 if endpoint.exposesFailureBodyInLog {

@@ -3,7 +3,7 @@
 > 编写日期：2026-12-25
 > 文档位置：`docs/plans/fix-issue26/kimi-weekly-removal-monthly-quota-plan.md`
 > 当前状态：**已实施（代码、测试与主文档已在同一原子实现提交中同步落地）**。前置设计/脱敏计划独立原子提交为 `4ad1431`，实施按方案 A 合并为一个原子 commit。最终采纳默认决策：**D1 = M1**（存量只删 weekly，不自动给老实例加 monthly；非空删空兜底 5h，原空数组保持暂停）、**D2 = `limit_month_total`**、**D3 = 采纳**（5h 优先 `limit_5h`、回退 `limits[]`）、**D4 = L1**（白名单纯数值摘要 `body_summary` + 关闭 Kimi `exposesFailureBodyInLog` + `numericValue` 不回显值）。另落地测试隔离补充（§5.10：`AppDelegate` XCTest 守卫、`SettingsViewModelTrackingToggleTests` 临时目录注入）。
-> 验证结果（2026-12-25）：全量无删减 `xcodebuild test`（在 `/tmp` 非 iCloud 路径复制源码全新构建，`CODE_SIGNING_ALLOWED=NO`）**413 tests，0 failures，TEST SUCCEEDED**（含全部既有 Golden Master 快照原基准匹配）；`Release` 构建 `BUILD SUCCEEDED` 且 ad-hoc 签名验证通过（未部署 `/Applications`）；全量测试前后用户真实 `instances.json` SHA256 完全一致；§7.7 `git grep` 与 §7.8 脱敏脚本均通过（详见 §7.8 D）。本机 iCloud `Documents` 内直接跑快照测试的环境性 `open()` 阻塞说明见 §5.10 与 `AGENTS.md` §5。
+> 验证结果（2026-12-25）：全量无删减 `xcodebuild test`（在 `/tmp` 非 iCloud 路径复制源码全新构建，`CODE_SIGNING_ALLOWED=NO`）**418 tests，0 failures，TEST SUCCEEDED**（首轮实现为 413 tests；PR #27 评审修复新增 5 个回归用例后全量无删减复测为 418 tests，含全部既有 Golden Master 快照原基准匹配）；`Release` 构建 `BUILD SUCCEEDED` 且 ad-hoc 签名验证通过（未部署 `/Applications`）；全量测试前后用户真实 `instances.json` SHA256 完全一致；§7.7 `git grep` 与 §7.8 脱敏脚本均通过（详见 §7.8 D）。本机 iCloud `Documents` 内直接跑快照测试的环境性 `open()` 阻塞说明见 §5.10 与 `AGENTS.md` §5。
 > 关联 Issue：仓库 `linletian/api-usage-status` 中 **不存在 #28**（API 返回 404）；与本任务完全对应的现存 issue 为 **[#26 Kimi：官方已取消周限额，weekly 指标需复核](https://github.com/linletian/api-usage-status/issues/26)**。
 > 分支信息：本地分支已由 `fix/fix-issue28` 重命名为 **`fix/fix-issue26`**（未推送远端）；当前 worktree 目录路径仍为 `.../api-usage-status-myworktree/fix-fix-issue28`（目录名未改）。
 > 相关文档：`docs/provider-interfaces/kimi.md` §10（2026-12-25 实机复测契约记录）、`docs/ARCHITECTURE.md` §2.1 / §2.8 / §2.9 / §3.1 / §3.2、`docs/PRD.md` §3.3 / §3.5 / §3.8 / 附录 E（已新增）。
@@ -204,7 +204,7 @@
   | `kimi:monthly` | `%.1f` 已用百分比（`used_ratio * 100`，clamp 到 0…100） | mapper 主值（`response.value(forDimension: key)`） |
   | `kimi:monthly:end_time` | `reset_time` 的 epoch 毫秒字符串；不可解析/缺失写 `"0"` | mapper 读 `"\(key):end_time"` |
   | `kimi:monthly:unlimited` | `"true"` / `"false"`（`limit_month_total` 整块缺失时写 `"true"`，存在时写 `"false"`） | 供通用 mapper 设置 `isUnlimited`（见 §5.3） |
-  | `kimi:monthly_remaining` | `100 - percent` 的 `%.1f`（可选，调试用） | 与 5h `kimi:remaining` 对齐，mapper 不依赖 |
+  | `kimi:monthly:remaining` | `100 - percent` 的 `%.1f`（可选，调试用） | 与 5h `kimi:remaining` 对齐，mapper 不依赖 |
 - `metricCycleEndPolicies`：
   - 当 `kimi:monthly:end_time` 解析结果 `<= 0`（含块缺失）时，声明 **`metricCycleEndPolicies["kimi:monthly"] = .retainPreviousIfResponseMissing`**。
   - **关键陷阱**：policy 字典的键必须等于完整 `MetricConfig.key`（`"kimi:monthly"`），**不能**沿用 5h 写法写成 group `"kimi"`——mapper 在 `RefreshService.swift:768` 用 `response.metricCycleEndPolicies[key]` 查找。

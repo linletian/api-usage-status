@@ -348,4 +348,85 @@ final class UsageCardViewTests: XCTestCase {
                        "Panel must look up staleError by slot.uuid")
         XCTAssertEqual(errorSummaryByUUID[slot.uuid]?.displayName, "Test Provider")
     }
+
+    // MARK: - Single-metric isUnlimited quota presentation (issue #26 review)
+
+    /// End-to-end: monthly-only instance + missing `limit_month_total` -> mapper
+    /// produces 1 snapshot with `isUnlimited=true` -> `UsageCardView` (which takes
+    /// the single-snapshot `quotaContent` branch) must select unlimited glow bar
+    /// presentation with label "Monthly", not a 0% progress bar.
+    func testMonthlyOnlyUntrackedFromParserAndMapperUsesUnlimitedCardBar() async throws {
+        let service = RefreshService(
+            persistenceService: PersistenceService(keychainService: KeychainService()),
+            appState: AppState()
+        )
+        let instance = Instance(
+            uuid: "kimi-monthly-only",
+            provider: Provider.kimi.rawValue,
+            dimension: "kimi:monthly",
+            metrics: [MetricConfig(key: "kimi:monthly", group: "kimi", window: "monthly")],
+            displayName: "Kimi", shortName: "KM",
+            apiKeyRef: "k", enabled: true, sortOrder: 0,
+            thresholds: .quota(warningPercent: 80, criticalPercent: 95)
+        )
+        let rawJSON = """
+        {
+          "usages": {
+            "limit_5h": { "used_ratio": 0.1, "reset_time": "2026-12-25T10:28:22Z" }
+          }
+        }
+        """
+        let parsed = try KimiResponseParser().parse(Data(rawJSON.utf8))
+        let slot = await service.mapInstanceToSlotData(instance: instance, response: parsed)
+        XCTAssertEqual(slot.metricSnapshots.count, 1,
+                       "Precondition: monthly-only metric takes single-snapshot quotaContent path")
+        XCTAssertTrue(slot.metricSnapshots.first?.isUnlimited ?? false,
+                      "Precondition: mapper sets isUnlimited=true when limit_month_total block is absent")
+
+        let view = cardView(slot: slot)
+        XCTAssertTrue(view.showsUnlimitedQuotaBar,
+                      "Single-metric monthly untracked slot must render ∞ unlimited glow bar, not 0% bar")
+        XCTAssertEqual(view.quotaWindowLabel, "Monthly")
+    }
+
+    func testSingleMetricLimitedMonthlyRendersStandardBarAndMultiMetricUnchanged() {
+        let limitedMonthly = MetricSnapshot(
+            key: "kimi:monthly", group: "kimi", window: "monthly",
+            percent: 61.8, displayUsage: "61.8", displayLimit: "",
+            cycleRemainingSeconds: 86_400, colorState: .normal,
+            configIndex: 1, displayInMenuBar: true,
+            isUnlimited: false, shortName: nil,
+            cycleEndTime: Date().addingTimeInterval(86_400)
+        )
+        let singleLimited = SlotViewData(
+            uuid: "kimi-m-limited", displayName: "Kimi", shortName: "KM",
+            sortOrder: 0, colorState: .normal, provider: Provider.kimi.rawValue,
+            metricSnapshots: [limitedMonthly]
+        )
+        let singleView = cardView(slot: singleLimited)
+        XCTAssertFalse(singleView.showsUnlimitedQuotaBar)
+        XCTAssertEqual(singleView.quotaWindowLabel, "Monthly")
+
+        let fiveHourOnly = MetricSnapshot(
+            key: "kimi", group: "kimi", window: "5h",
+            percent: 12, displayUsage: "12", displayLimit: "",
+            cycleRemainingSeconds: 3600, colorState: .normal,
+            configIndex: 1, displayInMenuBar: true, isUnlimited: false, shortName: nil
+        )
+        let fiveHourView = cardView(slot: SlotViewData(
+            uuid: "kimi-5h-only", displayName: "Kimi", shortName: "KM",
+            sortOrder: 0, colorState: .normal, provider: Provider.kimi.rawValue,
+            metricSnapshots: [fiveHourOnly]
+        ))
+        XCTAssertFalse(fiveHourView.showsUnlimitedQuotaBar)
+        XCTAssertEqual(fiveHourView.quotaWindowLabel, "5h")
+
+        // Multi-metric cards use metricRow per snapshot; the single-metric flag must not fire.
+        let multiSlot = SlotViewData(
+            uuid: "kimi-multi", displayName: "Kimi", shortName: "KM",
+            sortOrder: 0, colorState: .normal, provider: Provider.kimi.rawValue,
+            metricSnapshots: [fiveHourOnly, limitedMonthly]
+        )
+        XCTAssertFalse(cardView(slot: multiSlot).showsUnlimitedQuotaBar)
+    }
 }

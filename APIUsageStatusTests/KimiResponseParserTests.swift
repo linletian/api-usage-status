@@ -410,6 +410,50 @@ final class KimiResponseParserTests: XCTestCase {
         XCTAssertFalse(summary.contains("SENTINEL"))
     }
 
+    // MARK: - Boolean rejection & canonical remaining key (PR review)
+
+    func testBooleanRatioValuesThrowForMonthlyAndFiveHourAndDetailFallback() {
+        for bad in ["true", "false"] {
+            // monthly used_ratio: true/false must throw (not parse as 100%/0%)
+            let monthlyJSON = "{ \"usages\": { \"limit_month_total\": { \"used_ratio\": \(bad) } } }"
+            XCTAssertThrowsError(try parser.parse(Data(monthlyJSON.utf8)), "monthly used_ratio=\(bad) must throw") { error in
+                guard case RefreshError.parsingError = error else { return XCTFail("Expected parsingError, got \(error)") }
+            }
+
+            // limit_5h used_ratio: true/false must throw (even when limits fallback exists, never fall back)
+            let fiveHourJSON = """
+            {
+              "limits": [ { "window": {"duration":300,"timeUnit":"TIME_UNIT_MINUTE"}, "detail": { "limit": "100", "used": "5" } } ],
+              "usages": { "limit_5h": { "used_ratio": \(bad) } }
+            }
+            """
+            XCTAssertThrowsError(try parser.parse(Data(fiveHourJSON.utf8)), "limit_5h used_ratio=\(bad) must throw") { error in
+                guard case RefreshError.parsingError = error else { return XCTFail("Expected parsingError, got \(error)") }
+            }
+
+            // Fallback detail.used and detail.limit booleans must also throw.
+            let usedJSON = "{ \"limits\": [ { \"window\": {\"duration\":300,\"timeUnit\":\"TIME_UNIT_MINUTE\"}, \"detail\": { \"limit\": \"100\", \"used\": \(bad) } } ] }"
+            XCTAssertThrowsError(try parser.parse(Data(usedJSON.utf8)), "detail.used=\(bad) must throw")
+            let limitJSON = "{ \"limits\": [ { \"window\": {\"duration\":300,\"timeUnit\":\"TIME_UNIT_MINUTE\"}, \"detail\": { \"limit\": \(bad), \"used\": \"1\" } } ] }"
+            XCTAssertThrowsError(try parser.parse(Data(limitJSON.utf8)), "detail.limit=\(bad) must throw")
+        }
+    }
+
+    func testDiagnosticSummaryTagsBooleanRatioAsNonNum() {
+        let json = #"{ "usages": { "limit_5h": { "used_ratio": true }, "limit_month_total": { "used_ratio": false } } }"#
+        let summary = KimiResponseParser.diagnosticSummary(from: Data(json.utf8))
+        XCTAssertTrue(summary.contains("limit5h{ratio=non_num,end=invalid}"), "Summary: \(summary)")
+        XCTAssertTrue(summary.contains("monthTotal{ratio=non_num,end=invalid}"), "Summary: \(summary)")
+        XCTAssertFalse(summary.contains("ratio=1"), "Bool true must not become numeric ratio=1: \(summary)")
+    }
+
+    func testCanonicalMonthlyRemainingKeyUsesColonNamespace() throws {
+        let response = try parser.parse(liveResponseJSON.data(using: .utf8)!)
+        XCTAssertEqual(response.rawData["kimi:monthly:remaining"], "38.2")
+        XCTAssertNil(response.rawData["kimi:monthly_remaining"],
+                     "Underscored kimi:monthly_remaining is not the contract key; must stay nil")
+    }
+
     // MARK: - Helpers
 
     private func assertNoWeeklyKeys(_ response: SupplierResponse, file: StaticString = #filePath, line: UInt = #line) {

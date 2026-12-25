@@ -110,15 +110,15 @@ Authorization: Bearer <kimiCodeConsoleApiKey>
 | `kimi:monthly` | 月度共享额度已用百分比（`"%.1f"`） | `MetricConfig(key: "kimi:monthly", group: "kimi", window: "monthly")` 的主值 |
 | `kimi:monthly:end_time` | 月度 `reset_time` 的 epoch 毫秒（无则 `"0"`） | `RefreshService` 按 `<key>:end_time` → `cycleEndTime` |
 | `kimi:monthly:unlimited` | `"true"` / `"false"`：`limit_month_total` 整块缺失时 `"true"`，块存在时 `"false"` | `RefreshService` 通用 `<key>:unlimited` 读取 → `isUnlimited` |
-| `kimi:monthly_remaining` | 月度剩余百分比（`"%.1f"`） | 调试（mapper 不依赖） |
+| `kimi:monthly:remaining` | 月度剩余百分比（`"%.1f"`） | 调试（mapper 不依赖） |
 | `kimi:membership` | 会员等级字符串（可选，响应含 `user.membership.level` 时写入） | 调试 |
 | `kimi:parallel_limit` | 并发上限（可选，响应含 `parallel.limit` 时写入） | 调试 |
 
 **不再发射的键**：`kimi:weekly_percent`、`kimi:weekly_status`、`kimi:weekly_remaining`、`kimi:weekly_percent:end_time` 已彻底移除。
 
 **严格性与容错规则**：
-- `used_ratio`（用于 `limit_5h` 与 `limit_month_total`）：**键缺失按 0**（兼容 proto3 零值省略；数值类型接受 JSON number，并容错数值字符串但拒绝 NaN/Infinity 非有限数）；**存在但为 `null`（`NSNull`）或非数值 → 抛 `RefreshError.parsingError`**。注意：`limit_5h` 块存在但 `used_ratio` 非法时直接抛错，**不静默回退 `limits` 掩盖字段损坏**（只有 `limit_5h` 块整体缺失才回退 `limits[]`）。
-- `limit` / `used`（仅在回退 `limits[].detail` 时读取）：`limit` 缺失或非数值抛 `parsingError`；`used` 键缺失按 0（proto3 省略语义，2026-08 生产实证），存在但非数值/`null` 抛 `parsingError`。
+- `used_ratio`（用于 `limit_5h` 与 `limit_month_total`）：**键缺失按 0**（兼容 proto3 零值省略；数值类型接受 JSON number，并容错数值字符串但拒绝 NaN/Infinity 非有限数）；**存在但为 `null`（`NSNull`）、JSON 布尔值（`true`/`false`，反序列化为 `CFBoolean`）或其它非数值 → 抛 `RefreshError.parsingError`**。注意：`numericDouble` 在数值转换前先通过 `CFGetTypeID == CFBooleanGetTypeID()` 拒绝布尔桥接（否则 `true as? Double` 会得 `1.0`），同样作用于诊断摘要（布尔在摘要里显示 `non_num`）。`limit_5h` 块存在但 `used_ratio` 非法时直接抛错，**不静默回退 `limits` 掩盖字段损坏**（只有 `limit_5h` 块整体缺失才回退 `limits[]`）。
+- `limit` / `used`（仅在回退 `limits[].detail` 时读取）：`limit` 缺失、布尔或非数值抛 `parsingError`；`used` 键缺失按 0（proto3 省略语义，2026-08 生产实证），存在但布尔、非数值或 `null` 抛 `parsingError`。
 - **错误文案脱敏**：`numericValue` 抛出的 `parsingError` 只包含字段名与 `type(of:)` 类型名（如 `String` / `NSNull`），**不回显非数值字段的原始字符串值**，防止异常值经 `error` 的 `.public` 插值进入系统日志。
 - **块级缺失 vs 字段损坏**：`limit_5h` 与回退 `detail` 同时缺失 → 5h 报 `0.0` / `status="0"` 并声明 retain 策略；`limit_month_total` 整块缺失 → `unlimited="true"` + `0.0` 并声明 retain 策略，均**不抛错**（避免未勾选该窗口的用户整次刷新失败，或把无月度池账号误判为故障）。
 
@@ -163,7 +163,7 @@ RefreshService
         - displayUsage/displayLimit：Kimi 非 Copilot 分支，displayLimit = ""（只显示百分比）
    ↓ MetricSnapshot 列表（5h 和/或 monthly） → SlotViewData
    ↓ UsageCardView
-        - 单指标（metricSnapshots.count == 1）：quotaContent，左标签 quotaWindowLabel（Kimi 按 window 返回 "5h"/"Monthly"）
+        - 单指标（metricSnapshots.count <= 1）：quotaContent；showsUnlimitedQuotaBar（isUnlimited==true）时渲染 "∞ unlimited" + FlowingGlowBar（与多指标 metricRow 一致），否则画百分比进度条；标签取 quotaWindowLabel（Kimi 按 window 返回 "5h"/"Monthly"）
         - 多指标（>1）：flatMetricContent（非 MiniMax 不分组），metricLabel 显示 "5h"/"Monthly"，
           排序按 windowSortOrder（5h 在前，monthly 在后），isUnlimited 行显示 "∞ unlimited" + FlowingGlowBar
    ↓ MenuBarIconRenderer.expandToMetricSlots（每个 displayInMenuBar 的 snapshot 一个独立槽位，isUnlimited 显示 ∞）
@@ -224,6 +224,10 @@ RefreshService
 `APIUsageStatusTests/InstanceEditorViewValidationTests.swift`：
 - `KimiSupplier.metricOptions` 只含 `5h` 与 `monthly`（无 weekly），作为新实例默认选项满足表单可保存校验
 - 编辑器加载/保存共用的 `sanitizedMetrics` 移除 weekly 并保留 5h `shortName`
+
+PR #27 评审修复补充覆盖：
+- `KimiResponseParserTests`：`used_ratio` / `detail.used` / `detail.limit` 为 JSON `true`/`false` 时均抛 `parsingError`（不会解析成 100%/0%，也不会回退 `limits`）；`diagnosticSummary` 对布尔值输出 `non_num` 而非 `ratio=1`；契约键固定为 `kimi:monthly:remaining`（断言该键存在且旧的下划线误写形式为 nil）
+- `UsageCardViewTests`：经真实 parser + `RefreshService.mapInstanceToSlotData` 验证 monthly-only 且 `limit_month_total` 缺失时 `UsageCardView.showsUnlimitedQuotaBar == true`（走 `∞ unlimited` + `FlowingGlowBar` 分支，标签 `"Monthly"`），与菜单栏 `∞` 一致；有限 monthly / 仅 5h / 多指标场景不触发该单指标分支
 
 ---
 

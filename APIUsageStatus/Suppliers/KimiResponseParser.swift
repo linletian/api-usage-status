@@ -27,7 +27,7 @@ import Foundation
 ///   `kimi:remaining`, `kimi:end_time`.
 /// - Monthly shared quota (`key = "kimi:monthly"`): from `usages.limit_month_total`
 ///   (`used_ratio` * 100, `reset_time`). RawData keys: `kimi:monthly`,
-///   `kimi:monthly:end_time`, `kimi:monthly:unlimited`, `kimi:monthly_remaining`.
+///   `kimi:monthly:end_time`, `kimi:monthly:unlimited`, `kimi:monthly:remaining`.
 ///
 /// Top-level `usage` is a stale legacy compatibility block (its `remaining` and weekly-style
 /// `resetTime` do not track real consumption): it is never read, even when malformed.
@@ -35,7 +35,8 @@ import Foundation
 /// monthly cap, and is not emitted as a standalone metric. `booster_wallet` belongs to the
 /// Extra Usage wallet and is never parsed for quota.
 ///
-/// Strictness: `used_ratio` is a JSON number (numeric strings tolerated). A missing
+/// Strictness: `used_ratio` is a JSON number (numeric strings tolerated; JSON booleans
+/// rejected via CFBoolean type check, never bridged to 1.0/0.0). A missing
 /// `used_ratio` key inside a present block is treated as 0 (proto3 zero omission); a present
 /// non-numeric or `null` value throws `RefreshError.parsingError` without echoing the value.
 /// Unparseable/missing `reset_time` writes `end_time = "0"` and declares
@@ -232,6 +233,12 @@ struct KimiResponseParser {
     }
 
     private static func numericDouble(_ value: Any?) -> Double? {
+        // JSONSerialization bridges JSON true/false to __NSCFBoolean (NSNumber
+        // subclass) whose `as? Double` is 1.0 / 0.0 — reject CFBoolean before any
+        // numeric cast so booleans never satisfy strict numeric fields.
+        if let n = value as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() {
+            return nil
+        }
         if let d = value as? Double { return d.isFinite ? d : nil }
         if let i = value as? Int { return Double(i) }
         if let n = value as? NSNumber { let d = n.doubleValue; return d.isFinite ? d : nil }

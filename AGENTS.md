@@ -27,6 +27,7 @@
 - `docs/ARCHITECTURE.md` — 权威架构文档（ADR-001），含模块拆解、数据流图、并发模型、Keychain/网络层设计
 - `docs/PRD.md`、`docs/DEVELOPMENT_PLAN.md` — 产品需求与开发计划
 - `docs/provider-interfaces/` — 各供应商 API 数据契约（minimax / deepseek / copilot / kimi / opencode_go）
+- `docs/plans/<issue-slug>/` — 按 issue 组织的修订计划与设计文档（实施前的方案、迁移与验收计划）
 - `.omo/plans/*.md` — 历史重构记录（见 §7 工作原则）
 
 ## 3. 代码组织与架构
@@ -178,7 +179,8 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
 - **API Key**：仅存 Keychain，绝不写入磁盘明文、`UserDefaults` 或日志
 - **网络**：仅 HTTPS 访问各供应商已知 API 端点，不外传用户数据
 - **App Sandbox 已禁用**：唯一原因是 `OpenCodeWorkspaceResolver` 需 shell 出 `/usr/bin/grep` 扫描 `~/.local/share/opencode/log/` 恢复 workspace ID（「See details」深链）。用量查询本身已走官方 HTTP API（`opencode.ai/zen/go/v1/usage`），无任何本地子进程依赖。改动时不得扩大子进程调用范围
-- **日志**：os.Logger，生产环境敏感信息自动脱敏
+- **日志**：os.Logger，字符串插值默认 `privacy: .private`；显式标 `.public` 仅限确认无密钥/账号标识的字段（禁止直接 `.public` 输出原始响应 body——Kimi `/usages` 的 `booster_wallet` 含 `userId`/钱包 ID）
+- **文档 / 计划 / 测试 fixture 脱敏**：`docs/`、`docs/plans/`、README、`AGENTS.md`、commit message 与测试 JSON 中禁止出现真实 API Key、OAuth access/refresh token（JWT）、Cookie、完整 `Authorization` 头、私钥；实机响应示例与贴出的排查日志必须省略或脱敏 `userId`、`businessId`、`walletId`、`subscriptionId`（非全零真实值）、邮箱、手机号、`device_id` 等账号标识（值统一写 `"..."` 或整字段省略），不得指引用户把含账号标识的 `.public` `body=` 日志原样贴到公开 issue
 - **ad-hoc 签名**下 Keychain 正常工作，无需付费开发者账号
 
 ## 9. 其他注意事项

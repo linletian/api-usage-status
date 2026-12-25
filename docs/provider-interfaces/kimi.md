@@ -1,5 +1,7 @@
 # Kimi 会员套餐用量接口说明
 
+> **2026-12-25 重要状态提示**：Kimi 官方已取消周限额（保留滚动 5h 窗口，另受月度共享额度池限制）。§10 记录了 2026-12-25 的实机复测结果：服务端已新增 `usages`（`limit_5h` / `limit_month_total` / `limit_month_code`）且不再返回 `limit_7d`，旧顶层 `usage` 为不再反映真实消耗的遗留块。**§§1–9 目前仍描述代码库未改动前的现行实现（5h + weekly 双窗口）；适配方案与实施步骤见 `docs/plans/fix-issue26/kimi-weekly-removal-monthly-quota-plan.md`，代码落地时需同步改写 §§1–9。**
+
 > 文档目的：说明 Kimi `Supplier` 的数据源选择、API 接口、响应解析、双窗口维度模型，以及与项目其它模块的耦合点。
 > 编写日期：2026-07-19
 > 实现源码：
@@ -204,3 +206,66 @@ RefreshService
 | Console API Key 对 `/usages` 的兼容性未逐 Key 验证（调研时手头无 Key，OAuth token 实测 200） | 首次接入可能 401 | UI 显示"鉴权失败"，引导用户到 Console 重建 Key；备选方案是读 CLI OAuth 凭证（需实现 refresh，见 §1） |
 | limit/used 单位变化（如从配额点数改为 token 数） | 百分比仍正确（used/limit 比值不变），但绝对值不可解读 | 当前 UI 只展示百分比，与 MiniMax 一致 |
 | 新会员体系上线（官方已预告套餐权益拆分） | 响应结构可能变化 | 解析容错 + 严格字段校验会在刷新失败时显式报错，不会静默显示错数据 |
+
+---
+
+## 10. 2026-12-25 实机复测与新配额契约证据（适配前记录）
+
+> 本节为 **2026-12-25 实机验证事实**，对应 issue #26 待办第 1 项。截至本节写入时，代码尚未按本节改造；完整修订计划见 `docs/plans/fix-issue26/kimi-weekly-removal-monthly-quota-plan.md`。
+
+### 10.1 官方规则依据（2026-12-25 抓取）
+
+- [Kimi Code 会员权益](https://www.kimi.com/code/docs/kimi-code/membership.html)（[英文](https://www.kimi.com/code/docs/en/kimi-code/membership.html)）：新老套餐均取消每周额度限制，仅保留每 5 小时滚动频率窗口；所有会员与 Kimi 会员计划共享月总额度，月总额度达到上限则 Kimi Code 额度冻结至月额度重置或升级/加油包。
+- [会员额度更新与使用规则](https://www.kimi.com/help/membership/membership-update-rules)：Kimi Code 滚动 5 小时限额「有」、周限额「无」、月度共享额度池「受其限制」。月度额度按**订阅周期**按月刷新（连续包月每周期 30 天），与自然月无关，未用不结转。
+- [会员订阅服务权益介绍](https://www.kimi.com/help/membership/membership-overview)：同样明确「有滚动 5 小时用量限额，无周限额。月度共享额度用尽也会影响 Kimi Code」。
+
+### 10.2 实机响应结构（OAuth access_token 与 Console API Key 均 HTTP 200）
+
+两种凭证请求 `GET https://api.kimi.com/coding/v1/usages`（仅 `Authorization: Bearer …`、`Accept: application/json`）均返回 200，顶层键均为 `usage`、`limits`、`booster_wallet`、`usages`（**不再返回** `user` / `parallel` / `totalQuota` / `authentication` / `subType`）。脱敏关键样例（钱包内 UUID 已省略）：
+
+```json
+{
+  "usage": { "limit": "100", "remaining": "100", "resetTime": "2026-12-27T07:28:22.405539Z" },
+  "limits": [
+    { "window": { "duration": 300, "timeUnit": "TIME_UNIT_MINUTE" },
+      "detail": { "limit": "100", "used": "10", "remaining": "90", "resetTime": "2026-12-25T10:28:22.405539Z" } }
+  ],
+  "booster_wallet": {
+    "status": "STATUS_DISABLED",
+    "monthlyChargeLimit": { "currency": "CNY", "priceInCents": "10000" },
+    "monthlyUsed": { "currency": "CNY", "priceInCents": "0" }
+  },
+  "usages": {
+    "limit_5h":         { "used_ratio": 0.1033, "reset_time": "2026-12-25T10:28:22Z" },
+    "limit_month_total": { "used_ratio": 0.6183, "reset_time": "2027-01-07T00:00:00Z" },
+    "limit_month_code": { "used_ratio": 0.5485, "reset_time": "2027-01-07T00:00:00Z" }
+  }
+}
+```
+
+字段结论：
+
+| 字段 | 2026-12-25 实测结论 |
+|------|------|
+| `usages.limit_5h` | 5h 滚动窗口新契约：`used_ratio`（0–1 JSON number 小数比例，精度高于 `limits[].detail` 的整数刻度）+ `reset_time`（ISO 8601，实测秒级无小数秒） |
+| `usages.limit_7d` | **本次响应未出现**（与官方取消周限额一致）；官方 CLI 解析器仍将其定义为可选字段，存在才渲染 `Weekly limit` |
+| `usages.limit_month_total` | **月度共享总额度已用比例**（官方 CLI 的 `Monthly limit` 主行），`reset_time` 与订阅周期重置时间一致（实测 `2027-01-07T00:00:00Z`） |
+| `usages.limit_month_code` | 月度总额度中由 Kimi Code 消耗的部分（构成明细，不是独立第二道月度上限）。官方 CLI `monthlyBreakdown` 以 `monthTotal - monthCode` 计算非 Code 的 Kimi 功能消耗占比 |
+| 顶层 `usage` | **遗留兼容块，非周配额也非月度配额**：实测 `remaining: "100"`（`used` 省略）与真实 5h/月度消耗不符；`resetTime`（`2026-12-27T07:28:22Z`）距抓取约 48.77h，与月重置时间相差约 10.7 天。适配后禁止再消费 |
+| `limits[]` | 仍返回 300 分钟窗口，`detail` 结构不变（string 数字、`used` 零值省略、`resetTime` 带小数秒），可作 5h 回退数据源 |
+| `booster_wallet` | 加油包（Extra Usage）钱包（注意服务端键名为 snake_case `booster_wallet`）。`monthlyChargeLimit` / `monthlyUsed` 是加油包每月人民币消费上限/已花金额（`priceInCents`），**不是**月度共享配额，本期不接入。**脱敏注意**：该块含真实 `userId`、钱包 `id`、`balance.id` / `balance.walletId` 等标识（见 §10.4） |
+
+### 10.3 官方 CLI `/usage` 交叉印证
+
+本机 Kimi CLI（2026-12-25 版本）内嵌源码（`packages/account/src/managed-usage.ts`、`src/utils/usage/usage-format.ts`）：
+- 请求同一端点 `/coding/v1/usages`（另有全球站 baseUrl `https://api.kimi.ai/coding/v1`）与 `Bearer` 认证；解析 `payload["usages"]` 下的 `limit_5h` / `limit_7d` / `limit_month_total` / `limit_month_code`（字段名 `used_ratio`、`reset_time` 与本节实测完全一致）。
+- `quotaUsageRows` 只生成三行：`5h limit`（`limit_5h`）、`Weekly limit`（`limit_7d`，缺省不渲染）、`Monthly limit`（`limit_month_total`，附带 `monthCode` / 差值 breakdown）。证明 CLI 已不再展示周配额，主月度口径为 `limit_month_total`。
+- CLI 展示百分比为 `ceil(clamp(used_ratio, 0, 1) * 100)`；本 App 适配时沿用自身 `%.1f` 一位小数百分比风格。
+
+### 10.4 失败诊断日志的隐私注意（2026-12-25 脱敏检查发现）
+
+- 新版响应的 `booster_wallet` 块内包含真实 `userId`、钱包 `id`、`balance.id` 等账号/钱包标识（§10 示例为突出结构已省略这些字段，**并非服务端不返回**）。实测原始 body 中 `booster_wallet` 起始于第 250 字符、`userId` 位于第 312 字符，均落在 `Data.utf8Preview()` 的前 512 字符窗口内。
+- 因此旧文档「Kimi `/usages` 响应无 PII」的前提已失效：当前 `KimiSupplier` 解析失败时以 `privacy: .public` 记录 `response.utf8Preview()`，会把真实 `userId` 写入系统公开日志；把这段 `body=` 日志原样贴到公开 issue 会造成账号标识泄露。
+- 处理要求：
+  1. 任何文档、issue 评论、测试 fixture 引用该响应时，一律省略 `user` / `booster_wallet` 内的标识值（或只保留字段名、值写 `"..."`），禁止写入真实 `userId` / `walletId`。
+  2. 代码侧修复方案（白名单纯数值摘要 `diagnosticSummary` 或 `body` 降为 `.private`，并收回 Kimi 的 `exposesFailureBodyInLog` 非 2xx `.public` 豁免）见 `docs/plans/fix-issue26/kimi-weekly-removal-monthly-quota-plan.md` §5.9；代码落地后同步更新本节为最终实际日志行为。

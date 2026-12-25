@@ -3,6 +3,10 @@
 > **日期**: 2026-07-30
 > **状态**: **根因已实机确认(2026-08-08/09 日志),修复已落地 PR #17** —— API 在数值为 0 时**省略** `used` 字段(proto3 JSON 零值省略语义),parser 的 `numericValue` 把缺字段当致命错误,整次 refresh abort。CLI 用 protobuf 生成的解析器,缺字段默认为 0,所以 `/usage` 永远正常。处置见 §6 已确认行。
 > **报告**: app 调 Kimi API 经常失败,但 `kimi` CLI 的 `/usage` 始终正常
+>
+> **⚠️ 2026-12-25 隐私脱敏紧急提示（优先阅读）**：2026-12-25 实机抓取证实，`/usages` 的 2xx 响应新增了 `booster_wallet` 块，内含真实 `userId`、钱包 `id`、`balance.id` 等账号/钱包标识。实测原始响应体共约 1628 字符，`"booster_wallet"` 位于**第 250 个字符**、`"userId"` 位于**第 312 个字符**，**完全落在 `utf8Preview()` 的前 512 字符截断范围内**。因此：
+> 1. **立即停止按 §4 第 4 步原样复制粘贴 `body=` 日志到 issue**：贴日志前必须**整段删除 `body=`（或只保留 `url` / `statusCode` / `error`）**，否则会泄露本人 `userId` 与钱包标识。
+> 2. 本文 §3、§8、§9 中「Kimi `/usages` 响应无 PII、`KimiSupplier` 打 `.public` body 安全」的结论自 2026-12-25 起**已失效**（下文保留历史原文作记录，但失效处以本提示为准）。代码侧修复（白名单纯数值摘要 / `.private` 回退）已纳入 `docs/plans/fix-issue26/kimi-weekly-removal-monthly-quota-plan.md` §5.9。
 
 ---
 
@@ -60,7 +64,7 @@
    log show --predicate 'subsystem == "com.example.APIUsageStatus" AND category == "network"' --last 5m
    ```
    或在 Console.app 过滤 `subsystem:com.example.APIUsageStatus`
-4. 把日志中包含 `body=` 的行贴到本节下方的"复现数据"小节
+4. **（2026-12-25 起修正脱敏要求）** 日志只贴 `url` / `statusCode` / `error` 部分；**必须先把 `body=` 起的内容整段删掉再贴到公开 issue 或文档**（新响应前 512 字符内含真实 `userId` 与钱包 ID，见文首紧急提示）。若本机内部排查确需看 body 结构，仅在本地脱敏后摘录 `usages` / `limits` 字段
 
 ### 4.1 实机验证(合并前必做,别跳)
 
@@ -149,10 +153,13 @@ CLI `/usage` 用 protobuf 生成的解析器,缺字段按默认值 0 处理,所�
 
 - **复现数据 ≠ 复现代码**: 第 5 节等的是**用户**拿 app 跑一次失败的 Kimi 刷新,把日志贴过来——不是由 Claude 重跑测试。xcodebuild test 在沙盒里成功跑通不能替代真实网络环境的复现。
 - **加日志对成功路径无影响**(只在 catch 块)。
-- **NetworkClient 的 body 日志按 endpoint opt-in**: 非 2xx 分支默认以 `.private` 记录响应体(`log show` 显示 `<private>`),只有 `Endpoint.exposesFailureBodyInLog = true` 的 endpoint(目前仅 Kimi)以 `.public` 记录——上游网关的 4xx 错误体可能回显凭证片段或账号标识,不能对 DeepSeek / Copilot / MiniMax 默认放开。见 §9。
+- **NetworkClient 的 body 日志按 endpoint opt-in**: 非 2xx 分支默认以 `.private` 记录响应体(`log show` 显示 `<private>`),配置了 `Endpoint.exposesFailureBodyInLog = true` 的 endpoint 以 `.public` 记录——上游网关的 4xx 错误体可能回显凭证片段或账号标识,不能对 DeepSeek / Copilot / MiniMax 默认放开。（注：下文写「目前仅 Kimi」是 2026-08 时点的表述，后续 OpenCode Go 也已 opt-in，见 `opencode_go.md`。）见 §9。
 - **不要把 `privacy: .public` 沿用到成功路径**: `AppLogger.osLogger` 的注释明确写了"诊断专用,never for tokens / secrets / PII"。未来如果有人想让成功日志可见,需要单独评估。
+- **2026-12-25 补充**：`KimiSupplier` 的解析失败日志是对 **2xx 响应体**打 `.public`（见 `KimiSupplier.swift:33-35`），并非 `NetworkClient` 非 2xx 分支——§9 末尾「在 supplier 内部 catch 块用 `.public` 显式 log」的旧建议正是这次风险来源，后续不得再沿用。
 
 ## 9. Leak 面评估
+
+> **⚠️ 本节「Kimi 响应体安全 / 无 PII」结论自 2026-12-25 起已失效**：当日实机响应新增 `booster_wallet`（含真实 `userId`、钱包 `id` 等），且这些字段落在 `utf8Preview()` 前 512 字符内。下表保留 2026-08 原评估作历史记录，凡与本提示冲突处以本提示与 `docs/plans/fix-issue26/kimi-weekly-removal-monthly-quota-plan.md` §5.9 为准。
 
 按 `AppLogger.osLogger` 的注释,失败路径上 `privacy: .public` 的字段有:
 
@@ -160,8 +167,8 @@ CLI `/usage` 用 protobuf 生成的解析器,缺字段按默认值 0 处理,所�
 |------|------|
 | URL | 安全。Kimi/Copilot/DeepSeek/MiniMax 端点 URL 不带 query 参数。 |
 | HTTP status code | 安全。 |
-| 响应体(NetworkClient 通用) | **默认安全**。非 2xx 分支以 `.private` 记录,`log show` 里渲染为 `<private>`;仅 `Endpoint.exposesFailureBodyInLog = true` 的 endpoint(目前为 Kimi 与 OpenCode Go——后者错误体为无 PII 的 `{type,error}` JSON)放开为 `.public`。真实影响面是 DeepSeek / Copilot / MiniMax / Kimi / OpenCode 五个远端 API 的错误体,而上游网关的 4xx 错误体可能回显凭证片段或账号标识——这正是默认 `.private` 的理由。 |
-| 响应体(KimiSupplier) | **安全**。Kimi `/usages` 响应是 quota 数字(`limit` / `used` / `resetTime`),无 PII。 |
-| error 实例 | 内部 RefreshError,不含 PII。 |
+| 响应体(NetworkClient 通用) | **默认安全**。非 2xx 分支以 `.private` 记录,`log show` 里渲染为 `<private>`;配置了 `Endpoint.exposesFailureBodyInLog = true` 的 endpoint 放开为 `.public`（历史注：OpenCode Go 错误体为 `{type,error}` JSON；Kimi 的非 2xx 豁免在修复方案中建议一并收回）。上游网关的 4xx 错误体仍可能回显凭证片段或账号标识——这是默认 `.private` 的理由。 |
+| 响应体(KimiSupplier) | ~~**安全**~~ **2026-12-25 起不安全（含账号标识）**：历史原文「Kimi `/usages` 响应是 quota 数字，无 PII」已不成立；新响应前 512 字符含真实 `userId` 与钱包 `id`，不得原样以 `.public` 输出或贴到公开 issue。 |
+| error 实例 | 内部 RefreshError（注：当前 `numericValue` 抛错文案会拼入非数值字段的原始字符串值 `value`，若异常字段含敏感串也会随 `error` 的 `.public` 插值输出，已在 §5.9 计划中一并收敛）。 |
 
-如果将来某个 supplier 失败响应体里出现 PII,首先应该在该 supplier 内部 catch 块(类似 `KimiSupplier` 现在的做法)用 `.public` 显式 log,而不是依赖 NetworkClient 的通用 log——后者会污染无关 supplier 的失败日志。
+如果将来某个 supplier 失败响应体里出现 PII/账号标识,~~应该在该 supplier 内部 catch 块用 `.public` 显式 log~~（**2026-12-25 更正**：不应再以 `.public` 输出原始 body；如需保留公开诊断，使用只含白名单数值与固定标签的纯函数摘要，或将 body 设为 `.private` 并在本机用 `log show --private` 排查）。
